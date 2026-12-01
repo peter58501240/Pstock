@@ -353,24 +353,580 @@ const realized=[
 // Verified individual executions only. Never reverse-engineer dates or prices from averages.
 // "complete" is true only when the supplied execution list covers the known position history.
 const transactionRecords = {
+  "1612": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-20",
+        "side": "buy",
+        "qty": 1000,
+        "price": 36.9
+      },
+      {
+        "date": "2026-03-10",
+        "side": "sell",
+        "qty": 1000,
+        "price": 33.65
+      }
+    ]
+  },
+  "2030": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-10-01",
+        "side": "buy",
+        "qty": 1000,
+        "price": 39.3
+      }
+    ]
+  },
+  "2353": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-15",
+        "side": "buy",
+        "qty": 1000,
+        "price": 27
+      },
+      {
+        "date": "2026-01-29",
+        "side": "sell",
+        "qty": 1000,
+        "price": 25.65
+      }
+    ]
+  },
+  "2409": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-02-05",
+        "side": "buy",
+        "qty": 2000,
+        "price": 15.55
+      },
+      {
+        "date": "2026-03-17",
+        "side": "sell",
+        "qty": 1000,
+        "price": 15.9
+      },
+      {
+        "date": "2026-03-17",
+        "side": "sell",
+        "qty": 1000,
+        "price": 16.05
+      }
+    ]
+  },
+  "2504": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-20",
+        "side": "buy",
+        "qty": 1000,
+        "price": 38.1
+      },
+      {
+        "date": "2026-04-24",
+        "side": "sell",
+        "qty": 1000,
+        "price": 35.55
+      }
+    ]
+  },
+  "2610": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-19",
+        "side": "buy",
+        "qty": 1000,
+        "price": 21.4
+      },
+      {
+        "date": "2026-01-23",
+        "side": "buy",
+        "qty": 1000,
+        "price": 22.45
+      },
+      {
+        "date": "2026-03-10",
+        "side": "sell",
+        "qty": 2000,
+        "price": 18.35
+      }
+    ]
+  },
+  "2851": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-20",
+        "side": "buy",
+        "qty": 1000,
+        "price": 30.5
+      },
+      {
+        "date": "2026-05-15",
+        "side": "sell",
+        "qty": 1000,
+        "price": 32.65
+      }
+    ]
+  },
+  "3013": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-06-09",
+        "side": "buy",
+        "qty": 200,
+        "price": 115
+      },
+      {
+        "date": "2026-06-29",
+        "side": "sell",
+        "qty": 200,
+        "price": 102.5
+      }
+    ]
+  },
+  "3016": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-16",
+        "side": "buy",
+        "qty": 200,
+        "price": 62
+      },
+      {
+        "date": "2026-03-27",
+        "side": "sell",
+        "qty": 200,
+        "price": 56.9
+      }
+    ]
+  },
+  "3481": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-10-05",
+        "side": "buy",
+        "qty": 1000,
+        "price": 52.6
+      }
+    ]
+  },
   "3491": {
-    complete: true,
-    source: "使用者提供的 Yahoo 交易清單（2026/12/01）",
-    trades: [
-      {date:"2026-05-15",side:"buy",qty:20,price:1685},
-      {date:"2026-06-08",side:"buy",qty:10,price:1790},
-      {date:"2026-06-16",side:"sell",qty:10,price:1595},
-      {date:"2026-12-01",side:"sell",qty:10,price:1750}
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）＋12/01 使用者提供 Yahoo 成交清單",
+    "trades": [
+      {
+        "date": "2026-05-15",
+        "side": "buy",
+        "qty": 20,
+        "price": 1685
+      },
+      {
+        "date": "2026-06-08",
+        "side": "buy",
+        "qty": 10,
+        "price": 1790
+      },
+      {
+        "date": "2026-06-16",
+        "side": "sell",
+        "qty": 10,
+        "price": 1595
+      },
+      {
+        "date": "2026-12-01",
+        "side": "sell",
+        "qty": 10,
+        "price": 1750
+      }
+    ]
+  },
+  "4919": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-09-29",
+        "side": "buy",
+        "qty": 300,
+        "price": 136
+      }
+    ]
+  },
+  "4938": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-18",
+        "side": "buy",
+        "qty": 77,
+        "price": 78.2
+      },
+      {
+        "date": "2026-03-18",
+        "side": "buy",
+        "qty": 300,
+        "price": 78.2
+      },
+      {
+        "date": "2026-03-19",
+        "side": "sell",
+        "qty": 377,
+        "price": 77.2
+      }
+    ]
+  },
+  "4958": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-09-21",
+        "side": "buy",
+        "qty": 85,
+        "price": 468.5
+      },
+      {
+        "date": "2026-09-24",
+        "side": "sell",
+        "qty": 85,
+        "price": 478.5
+      }
+    ]
+  },
+  "5011": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-11",
+        "side": "buy",
+        "qty": 2000,
+        "price": 14.85
+      },
+      {
+        "date": "2026-03-12",
+        "side": "sell",
+        "qty": 2000,
+        "price": 14.2
+      }
+    ]
+  },
+  "5347": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-08-11",
+        "side": "buy",
+        "qty": 200,
+        "price": 158
+      }
+    ]
+  },
+  "5471": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-07-08",
+        "side": "buy",
+        "qty": 320,
+        "price": 62.6
+      }
+    ]
+  },
+  "6133": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-05",
+        "side": "buy",
+        "qty": 1000,
+        "price": 28.1
+      },
+      {
+        "date": "2026-03-10",
+        "side": "sell",
+        "qty": 1000,
+        "price": 23.65
+      }
+    ]
+  },
+  "6147": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-04-27",
+        "side": "buy",
+        "qty": 300,
+        "price": 131.5
+      },
+      {
+        "date": "2026-06-08",
+        "side": "sell",
+        "qty": 300,
+        "price": 243
+      },
+      {
+        "date": "2026-06-10",
+        "side": "buy",
+        "qty": 100,
+        "price": 240
+      },
+      {
+        "date": "2026-10-05",
+        "side": "buy",
+        "qty": 100,
+        "price": 217.5
+      }
+    ]
+  },
+  "6290": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-12",
+        "side": "buy",
+        "qty": 100,
+        "price": 222.5
+      },
+      {
+        "date": "2026-03-13",
+        "side": "sell",
+        "qty": 100,
+        "price": 217.5
+      }
+    ]
+  },
+  "6442": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-06-18",
+        "side": "buy",
+        "qty": 10,
+        "price": 1950
+      }
+    ]
+  },
+  "6443": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-16",
+        "side": "buy",
+        "qty": 800,
+        "price": 51.5
+      },
+      {
+        "date": "2026-03-16",
+        "side": "buy",
+        "qty": 200,
+        "price": 51.3
+      },
+      {
+        "date": "2026-03-19",
+        "side": "sell",
+        "qty": 1000,
+        "price": 49.4
+      }
+    ]
+  },
+  "6456": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-20",
+        "side": "buy",
+        "qty": 217,
+        "price": 64.2
+      },
+      {
+        "date": "2026-03-20",
+        "side": "buy",
+        "qty": 283,
+        "price": 64.1
+      },
+      {
+        "date": "2026-03-27",
+        "side": "sell",
+        "qty": 500,
+        "price": 58.3
+      }
+    ]
+  },
+  "6706": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-10-02",
+        "side": "buy",
+        "qty": 300,
+        "price": 155
+      }
+    ]
+  },
+  "8240": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-13",
+        "side": "buy",
+        "qty": 500,
+        "price": 45.65
+      },
+      {
+        "date": "2026-03-20",
+        "side": "sell",
+        "qty": 250,
+        "price": 56.5
+      },
+      {
+        "date": "2026-03-27",
+        "side": "sell",
+        "qty": 250,
+        "price": 51.8
+      }
+    ]
+  },
+  "0052": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-14",
+        "side": "buy",
+        "qty": 1000,
+        "price": 41.38
+      },
+      {
+        "date": "2026-03-03",
+        "side": "buy",
+        "qty": 200,
+        "price": 46.98
+      },
+      {
+        "date": "2026-03-12",
+        "side": "buy",
+        "qty": 200,
+        "price": 45.66
+      },
+      {
+        "date": "2026-06-29",
+        "side": "sell",
+        "qty": 100,
+        "price": 61.25
+      },
+      {
+        "date": "2026-09-18",
+        "side": "sell",
+        "qty": 300,
+        "price": 63.75
+      },
+      {
+        "date": "2026-10-01",
+        "side": "sell",
+        "qty": 1000,
+        "price": 65.7
+      }
+    ]
+  },
+  "0050": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-30",
+        "side": "buy",
+        "qty": 1000,
+        "price": 72.7
+      },
+      {
+        "date": "2026-03-03",
+        "side": "buy",
+        "qty": 100,
+        "price": 78.95
+      },
+      {
+        "date": "2026-03-12",
+        "side": "buy",
+        "qty": 100,
+        "price": 76.65
+      },
+      {
+        "date": "2026-09-18",
+        "side": "sell",
+        "qty": 200,
+        "price": 109.8
+      },
+      {
+        "date": "2026-10-01",
+        "side": "sell",
+        "qty": 1000,
+        "price": 112.9
+      }
     ]
   },
   "00935": {
-    complete: false,
-    source: "先前提供的交易紀錄及 GitHub 10/13 買進更新",
-    missing: "較早的 100 股買進日期及成交單價尚未取回；以下僅列已確認的三筆。",
-    trades: [
-      {date:"2026-10-07",side:"buy",qty:100,price:63},
-      {date:"2026-10-08",side:"buy",qty:100,price:62.45},
-      {date:"2026-10-13",side:"buy",qty:100,price:59.90}
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）＋後續既有買進更新",
+    "trades": [
+      {
+        "date": "2026-10-06",
+        "side": "buy",
+        "qty": 100,
+        "price": 63.45
+      },
+      {
+        "date": "2026-10-07",
+        "side": "buy",
+        "qty": 100,
+        "price": 63
+      },
+      {
+        "date": "2026-10-08",
+        "side": "buy",
+        "qty": 100,
+        "price": 62.45
+      },
+      {
+        "date": "2026-10-13",
+        "side": "buy",
+        "qty": 100,
+        "price": 59.9
+      }
     ]
   }
 };
