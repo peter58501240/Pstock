@@ -133,9 +133,9 @@
   <section id="overview" class="section active">
     <div class="cards">
       <div class="card"><div class="label">核心股票本金</div><div class="value">300,000</div><div class="hint">固定績效基準</div></div>
-      <div class="card"><div class="label">累積已實現投資收益</div><div class="value red">+89,938</div><div class="hint">交易＋股息＋折讓等</div></div>
+      <div class="card"><div class="label">累積已實現投資收益</div><div class="value red">+90,633</div><div class="hint">交易＋股息＋折讓等</div></div>
       <div class="card"><div class="label">未實現損益</div><div id="unrealized" class="value">--</div><div class="hint">券商口徑：已扣預估賣出手續費與證交稅</div></div>
-      <div class="card"><div class="label">交割後現金</div><div id="cashValue" class="value blue">--</div><div class="hint">預估交割後餘額；已納入 12/01 昇達科賣出款（手續費及證交稅依既有試算口徑）</div></div>
+      <div class="card"><div class="label">交割後現金</div><div id="cashValue" class="value blue">--</div><div class="hint">11/10 銀行餘額 3,871 元＋12/01 昇達科預估交割收入 17,424 元</div></div>
     </div>
     <div class="cards">
       <div class="card"><div class="label">目前股票市值</div><div id="marketValue" class="value">--</div></div>
@@ -286,18 +286,19 @@
       <div class="card">
         <div class="title">交易成本</div>
         <div class="row"><span class="l">券商原始手續費</span><span class="r">2,678</span></div>
-        <div class="row"><span class="l">已入帳手續費折讓</span><span class="r red">-1,831</span></div>
-        <div class="row"><span class="l">目前淨手續費</span><span class="r">847</span></div>
+        <div class="row"><span class="l">已入帳手續費折讓</span><span class="r red">-2,526</span></div>
+        <div class="row"><span class="l">目前淨手續費</span><span class="r">152</span></div>
         <div class="row"><span class="l">證券交易稅</span><span class="r">1,963</span></div>
+        <div class="note" style="margin-top:9px">折讓入帳紀錄：截至 10/07 累計 1,831 元；2026/10/08 入帳 183 元；2026/11/10 入帳 512 元。依使用者提供的銀行交易明細核對，後兩筆共 695 元。12/01 賣出費用仍依既有口徑試算。</div>
       </div>
       <div class="card">
         <div class="title">已實現收益拆解</div>
         <div class="row"><span class="l">股票交易已實現損益</span><span class="r red">+85,341</span></div>
         <div class="row"><span class="l">股息</span><span class="r red">+2,785</span></div>
-        <div class="row"><span class="l">手續費折讓</span><span class="r red">+1,831</span></div>
+        <div class="row"><span class="l">手續費折讓</span><span class="r red">+2,526</span></div>
         <div class="row"><span class="l">存款息</span><span class="r red">+1</span></div>
         <div class="row"><span class="l">股票申購費</span><span class="r green">-20</span></div>
-        <div class="row"><span class="l"><b>累積已實現投資收益</b></span><span class="r red"><b>+89,938</b></span></div>
+        <div class="row"><span class="l"><b>累積已實現投資收益</b></span><span class="r red"><b>+90,633</b></span></div>
       </div>
     </div>
   </section>
@@ -312,7 +313,7 @@
 </dialog>
 
 <script>
-const CAPITAL=300000, REALIZED_TOTAL=89938, CASH=20600, PRIVATE_NET=30000;
+const CAPITAL=300000, REALIZED_TOTAL=90633, CASH=21295, PRIVATE_NET=30000;
 const holdings=[
 {code:"00935",name:"野村臺灣新科技50",qty:400,avg:62.28,cost:24913,fallback:62.95,isETF:true,lots:[100,100,100,100]},
 {code:"2030",name:"彰源",qty:1000,avg:39.36,cost:39356,fallback:36.75},
