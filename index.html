@@ -110,9 +110,9 @@
   <section id="overview" class="section active">
     <div class="cards">
       <div class="card"><div class="label">核心股票本金</div><div class="value">300,000</div><div class="hint">固定績效基準</div></div>
-      <div class="card"><div class="label">累積已實現投資收益</div><div class="value red">+89,388</div><div class="hint">交易＋股息＋折讓等</div></div>
+      <div class="card"><div class="label">累積已實現投資收益</div><div class="value red">+89,938</div><div class="hint">交易＋股息＋折讓等</div></div>
       <div class="card"><div class="label">未實現損益</div><div id="unrealized" class="value">--</div><div class="hint">券商口徑：已扣預估賣出手續費與證交稅</div></div>
-      <div class="card"><div class="label">交割後現金</div><div id="cashValue" class="value blue">--</div><div class="hint">依目前交割紀錄計算；已扣 10/13 新增 00935 100 股買進交割款</div></div>
+      <div class="card"><div class="label">交割後現金</div><div id="cashValue" class="value blue">--</div><div class="hint">預估交割後餘額；已納入 12/01 昇達科賣出款（手續費及證交稅依既有試算口徑）</div></div>
     </div>
     <div class="cards">
       <div class="card"><div class="label">目前股票市值</div><div id="marketValue" class="value">--</div></div>
@@ -252,7 +252,7 @@
         <table>
           <thead><tr><th>排名 / 股票</th><th>已賣股數</th><th>平均成本價</th><th>平均賣出價</th><th>最新價格</th><th>已實現損益</th><th>報酬率</th></tr></thead>
           <tbody id="realizedRows"></tbody>
-          <tfoot><tr style="font-weight:900;background:#fafafa"><td>股票交易合計</td><td></td><td></td><td></td><td></td><td class="red">+84,791</td><td></td></tr></tfoot>
+          <tfoot><tr style="font-weight:900;background:#fafafa"><td>股票交易合計</td><td></td><td></td><td></td><td></td><td class="red">+85,341</td><td></td></tr></tfoot>
         </table>
       </div>
     </div>
@@ -262,19 +262,19 @@
     <div class="grid2">
       <div class="card">
         <div class="title">交易成本</div>
-        <div class="row"><span class="l">券商原始手續費</span><span class="r">2,654</span></div>
+        <div class="row"><span class="l">券商原始手續費</span><span class="r">2,678</span></div>
         <div class="row"><span class="l">已入帳手續費折讓</span><span class="r red">-1,831</span></div>
-        <div class="row"><span class="l">目前淨手續費</span><span class="r">823</span></div>
-        <div class="row"><span class="l">證券交易稅</span><span class="r">1,911</span></div>
+        <div class="row"><span class="l">目前淨手續費</span><span class="r">847</span></div>
+        <div class="row"><span class="l">證券交易稅</span><span class="r">1,963</span></div>
       </div>
       <div class="card">
         <div class="title">已實現收益拆解</div>
-        <div class="row"><span class="l">股票交易已實現損益</span><span class="r red">+84,791</span></div>
+        <div class="row"><span class="l">股票交易已實現損益</span><span class="r red">+85,341</span></div>
         <div class="row"><span class="l">股息</span><span class="r red">+2,785</span></div>
         <div class="row"><span class="l">手續費折讓</span><span class="r red">+1,831</span></div>
         <div class="row"><span class="l">存款息</span><span class="r red">+1</span></div>
         <div class="row"><span class="l">股票申購費</span><span class="r green">-20</span></div>
-        <div class="row"><span class="l"><b>累積已實現投資收益</b></span><span class="r red"><b>+89,388</b></span></div>
+        <div class="row"><span class="l"><b>累積已實現投資收益</b></span><span class="r red"><b>+89,938</b></span></div>
       </div>
     </div>
   </section>
@@ -283,12 +283,13 @@
 </div>
 
 <script>
-const CAPITAL=300000, REALIZED_TOTAL=89388, CASH=3176, PRIVATE_NET=30000;
+const CAPITAL=300000, REALIZED_TOTAL=89938, CASH=20600, PRIVATE_NET=30000;
 const holdings=[
 {code:"00935",name:"野村臺灣新科技50",qty:400,avg:62.28,cost:24913,fallback:62.95,isETF:true,lots:[100,100,100,100]},
 {code:"2030",name:"彰源",qty:1000,avg:39.36,cost:39356,fallback:36.75},
 {code:"3481",name:"群創",qty:1000,avg:52.67,cost:52674,fallback:52.50},
-{code:"3491",name:"昇達科",qty:20,avg:1739.95,cost:34799,fallback:1705.00,lots:[10,10]},
+// 昇達科 FIFO 原始成交：2026-05-15 買20@1685；06-08 買10@1790；06-16 賣10@1595；12-01 賣10@1750。買進成本依既有總成本及手續費口徑核對；剩餘為06-08批次。
+{code:"3491",name:"昇達科",qty:10,avg:1792.50,cost:17925,fallback:1705.00,lots:[10]},
 {code:"4919",name:"新唐",qty:300,avg:136.19,cost:40858,fallback:159.50},
 {code:"5347",name:"世界",qty:200,avg:158.23,cost:31645,fallback:190.00},
 {code:"5471",name:"松翰",qty:320,avg:62.69,cost:20060,fallback:51.70},
@@ -304,9 +305,9 @@ const realized=[
 {code:"2851",name:"中再保",qty:1000,buy:30.50,sell:32.65,pnl:1964,ret:6.43},
 {code:"2409",name:"友達",qty:2000,buy:15.55,sell:15.98,pnl:667,ret:2.14},
 {code:"4958",name:"臻鼎-KY",qty:85,buy:468.50,sell:478.50,pnl:615,ret:1.54},
+{code:"3491",name:"昇達科",qty:20,buy:1685.00,sell:1672.50,pnl:-443,ret:-1.31},
 {code:"4938",name:"和碩",qty:377,buy:78.20,sell:77.20,pnl:-558,ret:-1.89},
 {code:"6290",name:"良維",qty:100,buy:222.50,sell:217.50,pnl:-626,ret:-2.81},
-{code:"3491",name:"昇達科",qty:10,buy:1685.00,sell:1595.00,pnl:-993,ret:-5.88},
 {code:"3016",name:"嘉晶",qty:200,buy:62.00,sell:56.90,pnl:-1094,ret:-8.81},
 {code:"5011",name:"久陽",qty:2000,buy:14.85,sell:14.20,pnl:-1467,ret:-4.93},
 {code:"2353",name:"宏碁",qty:1000,buy:27.00,sell:25.65,pnl:-1500,ret:-5.55},
