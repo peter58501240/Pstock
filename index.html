@@ -87,6 +87,29 @@
   .trend-chart{height:76vh;min-height:580px}
 }
 @media(max-width:820px){.cards{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.top{flex-direction:column}.value{font-size:20px}.summarybar{grid-template-columns:1fr}}
+
+/* Read-only transaction detail, shared by holdings and realized rankings. */
+.stock-detail-link{display:inline-flex;gap:9px;align-items:center;padding:0;border:0;background:none;text-align:left;color:var(--text);font:inherit;cursor:pointer}
+.stock-detail-link:hover .name,.stock-detail-link:focus-visible .name{color:var(--blue);text-decoration:underline}
+.stock-detail-link .detail-chevron{font-size:18px;color:var(--blue)}
+#tradeDetailDialog{width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 30px);margin:auto;border:1px solid var(--line);border-radius:18px;padding:0;color:var(--text);background:#fff;box-shadow:0 24px 80px #11182740;overflow:auto}
+#tradeDetailDialog::backdrop{background:#11182790}
+.trade-dialog-head{position:sticky;top:0;background:#fff;display:flex;justify-content:space-between;align-items:center;padding:16px 18px;border-bottom:1px solid var(--line);z-index:1;gap:12px}
+.trade-dialog-head h2{margin:0;font-size:20px}
+.trade-dialog-body{padding:16px 18px 22px}
+.trade-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:0 0 14px}
+.trade-summary>div{border:1px solid var(--line);border-radius:12px;padding:12px;background:#f8fafc}
+.trade-summary strong{display:block;margin-top:6px;font-size:17px;overflow-wrap:anywhere}
+.trade-section-title{font-size:14px;font-weight:850;margin:16px 0 8px}
+.trade-data-note{font-size:12px;line-height:1.7;color:#64748b;margin:10px 0}
+.trade-event{display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);padding:13px 0}
+.trade-event-main{font-size:15px;font-weight:800}
+.trade-event-date{font-size:12px;color:var(--muted);margin-top:5px}
+.trade-event-amount{font-size:15px;font-weight:800;text-align:right;white-space:nowrap}
+.trade-event-side{font-size:12px;font-weight:700;margin-left:6px;color:var(--muted)}
+.trade-empty{padding:18px 12px;background:#f8fafc;border:1px dashed var(--line);border-radius:10px;color:var(--muted);font-size:13px;line-height:1.7}
+@media(max-width:520px){.trade-dialog-body{padding:12px}.trade-summary>div{padding:9px}.trade-summary strong{font-size:15px}.trade-dialog-head{padding:12px}.trade-event-main,.trade-event-amount{font-size:14px}}
+
 </style>
 </head>
 <body>
@@ -110,9 +133,9 @@
   <section id="overview" class="section active">
     <div class="cards">
       <div class="card"><div class="label">核心股票本金</div><div class="value">300,000</div><div class="hint">固定績效基準</div></div>
-      <div class="card"><div class="label">累積已實現投資收益</div><div class="value red">+89,938</div><div class="hint">交易＋股息＋折讓等</div></div>
+      <div class="card"><div class="label">累積已實現投資收益</div><div class="value red">+90,633</div><div class="hint">交易＋股息＋折讓等</div></div>
       <div class="card"><div class="label">未實現損益</div><div id="unrealized" class="value">--</div><div class="hint">券商口徑：已扣預估賣出手續費與證交稅</div></div>
-      <div class="card"><div class="label">交割後現金</div><div id="cashValue" class="value blue">--</div><div class="hint">預估交割後餘額；已納入 12/01 昇達科賣出款（手續費及證交稅依既有試算口徑）</div></div>
+      <div class="card"><div class="label">交割後現金</div><div id="cashValue" class="value blue">--</div><div class="hint">11/10 銀行餘額 3,871 元＋12/01 昇達科券商確認交割收入 17,424 元（尚未核對銀行實際入帳）</div></div>
     </div>
     <div class="cards">
       <div class="card"><div class="label">目前股票市值</div><div id="marketValue" class="value">--</div></div>
@@ -163,7 +186,7 @@
 
   <section id="holdings" class="section">
     <div class="card table-card">
-      <div class="head"><div><div class="title">目前庫存損益表</div><div class="note">開啟頁面、重新整理或按「更新股價」時抓取最新價格；未實現損益採券商試算口徑，已扣預估賣出手續費與證交稅</div></div><button id="refreshBtn" class="btn">更新股價</button></div>
+      <div class="head"><div><div class="title">目前庫存損益表</div><div class="note">點選股票名稱查看逐筆交易明細；未實現損益採券商試算口徑，已扣預估賣出手續費與證交稅</div></div><button id="refreshBtn" class="btn">更新股價</button></div>
       <div class="table-wrap">
         <table>
           <thead><tr>
@@ -178,7 +201,7 @@
   <th class="sortable-th" data-sort="source">來源<span class="sort-arrow"></span></th>
 </tr></thead>
           <tbody id="holdingsRows"></tbody>
-          <tfoot><tr style="font-weight:900;background:#fafafa"><td>股票合計</td><td></td><td></td><td>350,214</td><td></td><td id="sumValue">--</td><td id="sumPnl">--</td><td id="sumRet">--</td><td></td></tr></tfoot>
+          <tfoot><tr style="font-weight:900;background:#fafafa"><td>股票合計</td><td></td><td></td><td id="sumCost">--</td><td></td><td id="sumValue">--</td><td id="sumPnl">--</td><td id="sumRet">--</td><td></td></tr></tfoot>
         </table>
       </div>
     </div>
@@ -263,18 +286,19 @@
       <div class="card">
         <div class="title">交易成本</div>
         <div class="row"><span class="l">券商原始手續費</span><span class="r">2,678</span></div>
-        <div class="row"><span class="l">已入帳手續費折讓</span><span class="r red">-1,831</span></div>
-        <div class="row"><span class="l">目前淨手續費</span><span class="r">847</span></div>
+        <div class="row"><span class="l">已入帳手續費折讓</span><span class="r red">-2,526</span></div>
+        <div class="row"><span class="l">目前淨手續費</span><span class="r">152</span></div>
         <div class="row"><span class="l">證券交易稅</span><span class="r">1,963</span></div>
+        <div class="note" style="margin-top:9px">折讓入帳紀錄：截至 10/07 累計 1,831 元；2026/10/08 入帳 183 元；2026/11/10 入帳 512 元。依使用者提供的銀行交易明細核對，後兩筆共 695 元。2026/12/02 提供的券商成交明細已核對：10/07、10/08、10/13 的 00935 買進手續費各 8 元；12/01 昇達科賣出手續費 24 元、證交稅 52 元、交割收入 17,424 元，均與原帳務一致。</div>
       </div>
       <div class="card">
         <div class="title">已實現收益拆解</div>
         <div class="row"><span class="l">股票交易已實現損益</span><span class="r red">+85,341</span></div>
         <div class="row"><span class="l">股息</span><span class="r red">+2,785</span></div>
-        <div class="row"><span class="l">手續費折讓</span><span class="r red">+1,831</span></div>
+        <div class="row"><span class="l">手續費折讓</span><span class="r red">+2,526</span></div>
         <div class="row"><span class="l">存款息</span><span class="r red">+1</span></div>
         <div class="row"><span class="l">股票申購費</span><span class="r green">-20</span></div>
-        <div class="row"><span class="l"><b>累積已實現投資收益</b></span><span class="r red"><b>+89,938</b></span></div>
+        <div class="row"><span class="l"><b>累積已實現投資收益</b></span><span class="r red"><b>+90,633</b></span></div>
       </div>
     </div>
   </section>
@@ -282,8 +306,14 @@
   <div class="footer">Pstock｜開啟或重新整理時更新，盤後以官方收盤資料備援</div>
 </div>
 
+
+<dialog id="tradeDetailDialog" aria-labelledby="tradeDetailTitle">
+  <div class="trade-dialog-head"><h2 id="tradeDetailTitle">個股交易明細</h2><button class="btn" type="button" id="tradeDetailClose" aria-label="關閉交易明細">✕ 關閉</button></div>
+  <div class="trade-dialog-body" id="tradeDetailBody"></div>
+</dialog>
+
 <script>
-const CAPITAL=300000, REALIZED_TOTAL=89938, CASH=20600, PRIVATE_NET=30000;
+const CAPITAL=300000, REALIZED_TOTAL=90633, CASH=21295, PRIVATE_NET=30000;
 const holdings=[
 {code:"00935",name:"野村臺灣新科技50",qty:400,avg:62.28,cost:24913,fallback:62.95,isETF:true,lots:[100,100,100,100]},
 {code:"2030",name:"彰源",qty:1000,avg:39.36,cost:39356,fallback:36.75},
@@ -319,6 +349,668 @@ const realized=[
 {code:"6133",name:"金橋",qty:1000,buy:28.10,sell:23.65,pnl:-4593,ret:-16.32},
 {code:"2610",name:"華航",qty:2000,buy:21.93,sell:18.35,pnl:-7373,ret:-16.79}
 ];
+
+
+// Verified individual executions only. Never reverse-engineer dates or prices from averages.
+// "complete" is true only when the supplied execution list covers the known position history.
+const transactionRecords = {
+  "1612": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-20",
+        "side": "buy",
+        "qty": 1000,
+        "price": 36.9
+      },
+      {
+        "date": "2026-03-10",
+        "side": "sell",
+        "qty": 1000,
+        "price": 33.65
+      }
+    ]
+  },
+  "2030": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-10-01",
+        "side": "buy",
+        "qty": 1000,
+        "price": 39.3
+      }
+    ]
+  },
+  "2353": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-15",
+        "side": "buy",
+        "qty": 1000,
+        "price": 27
+      },
+      {
+        "date": "2026-01-29",
+        "side": "sell",
+        "qty": 1000,
+        "price": 25.65
+      }
+    ]
+  },
+  "2409": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-02-05",
+        "side": "buy",
+        "qty": 2000,
+        "price": 15.55
+      },
+      {
+        "date": "2026-03-17",
+        "side": "sell",
+        "qty": 1000,
+        "price": 15.9
+      },
+      {
+        "date": "2026-03-17",
+        "side": "sell",
+        "qty": 1000,
+        "price": 16.05
+      }
+    ]
+  },
+  "2504": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-20",
+        "side": "buy",
+        "qty": 1000,
+        "price": 38.1
+      },
+      {
+        "date": "2026-04-24",
+        "side": "sell",
+        "qty": 1000,
+        "price": 35.55
+      }
+    ]
+  },
+  "2610": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-19",
+        "side": "buy",
+        "qty": 1000,
+        "price": 21.4
+      },
+      {
+        "date": "2026-01-23",
+        "side": "buy",
+        "qty": 1000,
+        "price": 22.45
+      },
+      {
+        "date": "2026-03-10",
+        "side": "sell",
+        "qty": 2000,
+        "price": 18.35
+      }
+    ]
+  },
+  "2851": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-20",
+        "side": "buy",
+        "qty": 1000,
+        "price": 30.5
+      },
+      {
+        "date": "2026-05-15",
+        "side": "sell",
+        "qty": 1000,
+        "price": 32.65
+      }
+    ]
+  },
+  "3013": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-06-09",
+        "side": "buy",
+        "qty": 200,
+        "price": 115
+      },
+      {
+        "date": "2026-06-29",
+        "side": "sell",
+        "qty": 200,
+        "price": 102.5
+      }
+    ]
+  },
+  "3016": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-16",
+        "side": "buy",
+        "qty": 200,
+        "price": 62
+      },
+      {
+        "date": "2026-03-27",
+        "side": "sell",
+        "qty": 200,
+        "price": 56.9
+      }
+    ]
+  },
+  "3481": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-10-05",
+        "side": "buy",
+        "qty": 1000,
+        "price": 52.6
+      }
+    ]
+  },
+  "3491": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）＋12/01 使用者提供 Yahoo 成交清單",
+    "trades": [
+      {
+        "date": "2026-05-15",
+        "side": "buy",
+        "qty": 20,
+        "price": 1685
+      },
+      {
+        "date": "2026-06-08",
+        "side": "buy",
+        "qty": 10,
+        "price": 1790
+      },
+      {
+        "date": "2026-06-16",
+        "side": "sell",
+        "qty": 10,
+        "price": 1595
+      },
+      {
+        "date": "2026-12-01",
+        "side": "sell",
+        "qty": 10,
+        "price": 1750
+      }
+    ]
+  },
+  "4919": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-09-29",
+        "side": "buy",
+        "qty": 300,
+        "price": 136
+      }
+    ]
+  },
+  "4938": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-18",
+        "side": "buy",
+        "qty": 77,
+        "price": 78.2
+      },
+      {
+        "date": "2026-03-18",
+        "side": "buy",
+        "qty": 300,
+        "price": 78.2
+      },
+      {
+        "date": "2026-03-19",
+        "side": "sell",
+        "qty": 377,
+        "price": 77.2
+      }
+    ]
+  },
+  "4958": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-09-21",
+        "side": "buy",
+        "qty": 85,
+        "price": 468.5
+      },
+      {
+        "date": "2026-09-24",
+        "side": "sell",
+        "qty": 85,
+        "price": 478.5
+      }
+    ]
+  },
+  "5011": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-11",
+        "side": "buy",
+        "qty": 2000,
+        "price": 14.85
+      },
+      {
+        "date": "2026-03-12",
+        "side": "sell",
+        "qty": 2000,
+        "price": 14.2
+      }
+    ]
+  },
+  "5347": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-08-11",
+        "side": "buy",
+        "qty": 200,
+        "price": 158
+      }
+    ]
+  },
+  "5471": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-07-08",
+        "side": "buy",
+        "qty": 320,
+        "price": 62.6
+      }
+    ]
+  },
+  "6133": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-05",
+        "side": "buy",
+        "qty": 1000,
+        "price": 28.1
+      },
+      {
+        "date": "2026-03-10",
+        "side": "sell",
+        "qty": 1000,
+        "price": 23.65
+      }
+    ]
+  },
+  "6147": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-04-27",
+        "side": "buy",
+        "qty": 300,
+        "price": 131.5
+      },
+      {
+        "date": "2026-06-08",
+        "side": "sell",
+        "qty": 300,
+        "price": 243
+      },
+      {
+        "date": "2026-06-10",
+        "side": "buy",
+        "qty": 100,
+        "price": 240
+      },
+      {
+        "date": "2026-10-05",
+        "side": "buy",
+        "qty": 100,
+        "price": 217.5
+      }
+    ]
+  },
+  "6290": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-12",
+        "side": "buy",
+        "qty": 100,
+        "price": 222.5
+      },
+      {
+        "date": "2026-03-13",
+        "side": "sell",
+        "qty": 100,
+        "price": 217.5
+      }
+    ]
+  },
+  "6442": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-06-18",
+        "side": "buy",
+        "qty": 10,
+        "price": 1950
+      }
+    ]
+  },
+  "6443": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-16",
+        "side": "buy",
+        "qty": 800,
+        "price": 51.5
+      },
+      {
+        "date": "2026-03-16",
+        "side": "buy",
+        "qty": 200,
+        "price": 51.3
+      },
+      {
+        "date": "2026-03-19",
+        "side": "sell",
+        "qty": 1000,
+        "price": 49.4
+      }
+    ]
+  },
+  "6456": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-20",
+        "side": "buy",
+        "qty": 217,
+        "price": 64.2
+      },
+      {
+        "date": "2026-03-20",
+        "side": "buy",
+        "qty": 283,
+        "price": 64.1
+      },
+      {
+        "date": "2026-03-27",
+        "side": "sell",
+        "qty": 500,
+        "price": 58.3
+      }
+    ]
+  },
+  "6706": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-10-02",
+        "side": "buy",
+        "qty": 300,
+        "price": 155
+      }
+    ]
+  },
+  "8240": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-03-13",
+        "side": "buy",
+        "qty": 500,
+        "price": 45.65
+      },
+      {
+        "date": "2026-03-20",
+        "side": "sell",
+        "qty": 250,
+        "price": 56.5
+      },
+      {
+        "date": "2026-03-27",
+        "side": "sell",
+        "qty": 250,
+        "price": 51.8
+      }
+    ]
+  },
+  "0052": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-14",
+        "side": "buy",
+        "qty": 1000,
+        "price": 41.38
+      },
+      {
+        "date": "2026-03-03",
+        "side": "buy",
+        "qty": 200,
+        "price": 46.98
+      },
+      {
+        "date": "2026-03-12",
+        "side": "buy",
+        "qty": 200,
+        "price": 45.66
+      },
+      {
+        "date": "2026-06-29",
+        "side": "sell",
+        "qty": 100,
+        "price": 61.25
+      },
+      {
+        "date": "2026-09-18",
+        "side": "sell",
+        "qty": 300,
+        "price": 63.75
+      },
+      {
+        "date": "2026-10-01",
+        "side": "sell",
+        "qty": 1000,
+        "price": 65.7
+      }
+    ]
+  },
+  "0050": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）",
+    "trades": [
+      {
+        "date": "2026-01-30",
+        "side": "buy",
+        "qty": 1000,
+        "price": 72.7
+      },
+      {
+        "date": "2026-03-03",
+        "side": "buy",
+        "qty": 100,
+        "price": 78.95
+      },
+      {
+        "date": "2026-03-12",
+        "side": "buy",
+        "qty": 100,
+        "price": 76.65
+      },
+      {
+        "date": "2026-09-18",
+        "side": "sell",
+        "qty": 200,
+        "price": 109.8
+      },
+      {
+        "date": "2026-10-01",
+        "side": "sell",
+        "qty": 1000,
+        "price": 112.9
+      }
+    ]
+  },
+  "00935": {
+    "complete": true,
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）＋後續既有買進更新",
+    "trades": [
+      {
+        "date": "2026-10-06",
+        "side": "buy",
+        "qty": 100,
+        "price": 63.45
+      },
+      {
+        "date": "2026-10-07",
+        "side": "buy",
+        "qty": 100,
+        "price": 63
+      },
+      {
+        "date": "2026-10-08",
+        "side": "buy",
+        "qty": 100,
+        "price": 62.45
+      },
+      {
+        "date": "2026-10-13",
+        "side": "buy",
+        "qty": 100,
+        "price": 59.9
+      }
+    ]
+  }
+};
+
+function remainingTradeLots(trades){
+  const lots=[];
+  for(const t of trades.slice().sort((a,b)=>a.date.localeCompare(b.date))){
+    if(!Number.isInteger(t.qty)||t.qty<=0||!Number.isFinite(t.price)||t.price<=0) return null;
+    if(t.side==="buy") lots.push({...t});
+    else if(t.side==="sell"){
+      let remaining=t.qty;
+      while(remaining>0&&lots.length){
+        const used=Math.min(remaining,lots[0].qty);
+        remaining-=used; lots[0].qty-=used;
+        if(!lots[0].qty) lots.shift();
+      }
+      if(remaining>0) return null;
+    }else return null;
+  }
+  return lots;
+}
+
+function openTradeDetail(code){
+  const h=holdings.find(x=>x.code===code);
+  const r=realized.find(x=>x.code===code);
+  if(!h&&!r)return;
+  const body=$("tradeDetailBody"),dialog=$("tradeDetailDialog");
+  $("tradeDetailTitle").textContent=code+" "+(h||r).name;
+  body.replaceChildren();
+  const element=(tag,cls,value)=>{
+    const el=document.createElement(tag);if(cls)el.className=cls;if(value!==undefined)el.textContent=value;return el;
+  };
+  const currency=n=>Number(n).toLocaleString("zh-TW",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const summary=element("div","trade-summary");
+  for(const [label,value] of [
+    ["目前庫存",nf.format(h?.qty||0)+" 股"],
+    ["平均成本（含費用）",h?currency(h.avg)+" 元":"—"],
+    ["剩餘總成本",h?nf.format(h.cost)+" 元":"—"]
+  ]){
+    const item=element("div");item.append(element("div","label",label),element("strong","",value));summary.append(item);
+  }
+  body.append(summary);
+  const record=transactionRecords[code];
+  const eventRow=(t,remaining=false)=>{
+    const row=element("div","trade-event"),left=element("div"),right=element("div","trade-event-amount");
+    const isBuy=t.side==="buy",main=element("div","trade-event-main",nf.format(t.qty)+" 股 × $"+currency(t.price));
+    main.append(element("span","trade-event-side",remaining?"剩餘":isBuy?"買進":"賣出"));
+    left.append(main,element("div","trade-event-date",t.date.replace(/-/g,"/")));
+    right.textContent="$"+nf.format(t.qty*t.price);
+    row.append(left,right);return row;
+  };
+  body.append(element("div","trade-section-title","剩餘庫存批次（先進先出）"));
+  const lots=record?.complete?remainingTradeLots(record.trades):null;
+  if(lots&&lots.reduce((sum,t)=>sum+t.qty,0)===(h?.qty||0)){
+    if(lots.length)lots.forEach(t=>body.append(eventRow(t,true)));
+    else body.append(element("div","trade-empty","已無剩餘庫存。"));
+  }else{
+    body.append(element("div","trade-empty","尚無足夠且可核對的原始交易紀錄，暫不推算剩餘批次。上方庫存總數與平均成本仍採既有帳務資料。"));
+  }
+  body.append(element("div","trade-section-title","逐筆交易紀錄（最新在前）"));
+  if(record?.trades?.length){
+    body.append(element("div","trade-data-note",record.complete?"已確認交易清單｜"+record.source:"部分紀錄｜"+record.source+"。"+(record.missing||"")));
+    record.trades.slice().sort((a,b)=>b.date.localeCompare(a.date)).forEach(t=>body.append(eventRow(t)));
+  }else{
+    body.append(element("div","trade-empty","目前僅有庫存或已實現損益的彙總資料，未取得原始成交日期及單價。待補登原始紀錄。"));
+  }
+  if(r){
+    body.append(element("div","trade-section-title","累積已實現損益"));
+    const row=element("div","trade-event");
+    row.append(element("div","trade-event-date","已賣 "+nf.format(r.qty)+" 股｜平均賣出 "+currency(r.sell)+" 元"),element("strong",cls(r.pnl),sign(r.pnl)+" 元"));
+    body.append(row);
+  }
+  body.append(element("p","trade-data-note","逐筆金額為成交價 × 股數，未含手續費與證交稅；總表的平均成本及已實現損益仍沿用券商試算口徑。"));
+  if(!dialog.open)dialog.showModal();
+}
+
+function bindTradeDetail(){
+  document.addEventListener("click",e=>{
+    const trigger=e.target.closest?.("[data-trade-detail]");
+    if(trigger)openTradeDetail(trigger.dataset.tradeDetail);
+  });
+  $("tradeDetailClose").addEventListener("click",()=>$("tradeDetailDialog").close());
+}
 
 const $=id=>document.getElementById(id), nf=new Intl.NumberFormat("zh-TW",{maximumFractionDigits:0});
 const sign=n=>(n>0?"+":"")+nf.format(Math.round(n)), pct=n=>(n>0?"+":"")+Number(n).toFixed(2)+"%", cls=n=>n>=0?"red":"green";
@@ -506,6 +1198,7 @@ function render(){
   $("summaryPnl").textContent="累積損益 "+sign(totalPnl)+" 元";
   $("summarySub").innerHTML="總報酬率 <b>"+pct(totalReturn)+"</b> ｜ 現金 <b>"+nf.format(CASH)+"</b> 元";
   renderHoldingsStrengthBoard(rows);
+  $("sumCost").textContent=nf.format(totalCost);
   $("sumValue").textContent=nf.format(marketValue);
   $("sumPnl").textContent=sign(unrealized); $("sumPnl").className=cls(unrealized);
   $("sumRet").textContent=pct(100*unrealized/totalCost); $("sumRet").className=cls(unrealized);
@@ -516,7 +1209,7 @@ function render(){
   }
 
   const displayRows=applyHoldingsSort(rows);
-  $("holdingsRows").innerHTML=displayRows.map(h=>'<tr><td><div class="name">'+h.name+'</div><div class="code">'+h.code+'</div></td><td>'+nf.format(h.qty)+'</td><td>'+h.avg.toFixed(2)+'</td><td>'+nf.format(h.cost)+'</td><td>'+h.close.toFixed(2)+'</td><td>'+nf.format(h.value)+'</td><td><span class="pill '+cls(h.pnl)+'">'+sign(h.pnl)+'</span></td><td class="'+cls(h.ret)+'"><b>'+pct(h.ret)+'</b></td><td>'+h.source+'</td></tr>').join("");
+  $("holdingsRows").innerHTML=displayRows.map(h=>'<tr><td><button class="stock-detail-link" type="button" data-trade-detail="'+h.code+'" aria-haspopup="dialog"><span><span class="name">'+h.name+'</span><span class="code" style="display:block">'+h.code+'</span></span><span class="detail-chevron" aria-hidden="true">›</span></button></td><td>'+nf.format(h.qty)+'</td><td>'+h.avg.toFixed(2)+'</td><td>'+nf.format(h.cost)+'</td><td>'+h.close.toFixed(2)+'</td><td>'+nf.format(h.value)+'</td><td><span class="pill '+cls(h.pnl)+'">'+sign(h.pnl)+'</span></td><td class="'+cls(h.ret)+'"><b>'+pct(h.ret)+'</b></td><td>'+h.source+'</td></tr>').join("");
   updateHoldingsSortHeaders();
 }
 
@@ -3805,13 +4498,14 @@ function renderRealized(){
     const px=Number(lp?.close ?? p?.close);
     const pxText=Number.isFinite(px)?px.toFixed(2):"--";
     const source=lp?"即時":(p?.source?"收盤":"--");
-    return '<tr><td><span class="rank '+(i<3?"top":"")+'">'+(i+1)+'</span><span class="name">'+r.name+'</span> <span class="code">'+r.code+'</span></td><td>'+nf.format(r.qty)+'</td><td>'+r.buy.toFixed(2)+'</td><td>'+r.sell.toFixed(2)+'</td><td><b>'+pxText+'</b><div class="code">'+source+'</div></td><td><span class="pill '+cls(r.pnl)+'">'+sign(r.pnl)+'</span></td><td class="'+cls(r.ret)+'"><b>'+pct(r.ret)+'</b></td></tr>';
+    return '<tr><td><span class="rank '+(i<3?"top":"")+'">'+(i+1)+'</span><button class="stock-detail-link" type="button" data-trade-detail="'+r.code+'" aria-haspopup="dialog"><span class="name">'+r.name+'</span><span class="code">'+r.code+'</span><span class="detail-chevron" aria-hidden="true">›</span></button></td><td>'+nf.format(r.qty)+'</td><td>'+r.buy.toFixed(2)+'</td><td>'+r.sell.toFixed(2)+'</td><td><b>'+pxText+'</b><div class="code">'+source+'</div></td><td><span class="pill '+cls(r.pnl)+'">'+sign(r.pnl)+'</span></td><td class="'+cls(r.ret)+'"><b>'+pct(r.ret)+'</b></td></tr>';
   }).join("");
 }
 renderRealized();
 $("refreshBtn").onclick=async()=>{await loadClosingFallback();await loadRealtime();};
 $("csvBtn").onclick=()=>{const rows=[["排名","代號","名稱","已賣股數","平均成本價","平均賣出價","最新價格","價格來源","已實現損益","報酬率"],...realized.map((r,i)=>{const lp=livePrices[r.code],p=pricePayload.prices?.[r.code],px=Number(lp?.close??p?.close);return [i+1,r.code,r.name,r.qty,r.buy,r.sell,Number.isFinite(px)?px:"",lp?"即時":(p?.source?"收盤":""),r.pnl,r.ret+"%"]})],csv="\ufeff"+rows.map(x=>x.join(",")).join("\n"),a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));a.download="Pstock-realized.csv";a.click();URL.revokeObjectURL(a.href)};
 bindHoldingsSort();
+bindTradeDetail();
 loadClosingFallback().then(loadRealtime);
 if(new URLSearchParams(location.search).has("stock")) document.querySelector('[data-tab="trend"]').click();
 </script>
