@@ -497,13 +497,65 @@ def a_watch_exclusion(item):
     return bool(item.get("research_excluded"))
 
 
-def rank_candidates(items, market_returns=None, mode="ABC", legacy_returns=None):
+def entry_pool(item):
+    """Separate executable-close research from unconfirmed setups and hard vetoes.
+    The independent original-three-condition strategy does not use this gate.
+    """
+    def finite(value):
+        return isinstance(value, (int, float)) and math.isfinite(value)
+
+    status = item.get("quality_status")
+    stop, close, sp, rr = (item.get(k) for k in ("stop", "close", "stop_pct", "rr"))
+    d10, d20 = item.get("dist_ma10"), item.get("dist_ma20")
+    if item.get("research_excluded") or (item.get("retest_state") == "invalid"
+            and item.get("entry_type") != "突破確認"):
+        return "excluded", "回踩／趨勢結構失敗"
+    if status == "avoid":
+        return "excluded", item.get("quality_state") or "現價風控不合格"
+    if not finite(d10) or not finite(d20):
+        return "excluded", "缺乏有效均線乖離資料"
+    if d20 > 8 or d10 > 7:
+        return "excluded", "乖離過大，不追價"
+    if not all(finite(v) for v in (stop, close, sp)) or not (0 < stop < close and 0 < sp <= 8):
+        return "excluded", "結構停損超過 8% 或失敗線不可用"
+    if rr is not None and (not finite(rr) or rr < 2):
+        return "excluded", "已知盈虧比不足 2"
+    if item.get("group") == "C":
+        return "observe", "築底觀察，尚未確認"
+    if rr is None:
+        return "observe", "壓力未知，待確認盈虧比"
+    resistance = item.get("resistance")
+    if not finite(resistance) or resistance <= close:
+        return "observe", "缺乏有效上方壓力，待確認盈虧比"
+    if item.get("group") == "A" and not item.get("research_features", {}).get("liquid_today"):
+        return "observe", "當日流動性待確認"
+    if "待確認" in str(item.get("stop_source", "")):
+        return "observe", "支撐尚未確認"
+    if status != "watch" or item.get("entry_confirmed_at_close") is not True:
+        return "observe", item.get("quality_state") or "等待進場型態確認"
+    return "primary", "收盤條件合格，隔日重新核對成交價與風險"
+
+
+def rank_candidates(items, market_returns=None, mode="ABC", legacy_returns=None, observations=None):
     if not items:
         return []
     returns = sorted(market_returns if market_returns else [x["_ret20"] for x in items])
     for item in items:
         basis = legacy_returns if mode == "ABC" and item["group"] != "A" and legacy_returns else returns
         pct_rank = sum(r <= item["_ret20"] for r in basis) / len(basis)
+        if mode == "ABC":
+            pool, reason = entry_pool(item)
+            item["entry_pool"] = pool
+            item["entry_gate_reason"] = reason
+            if pool != "primary":
+                item["quality_status"] = item["entry_quality"] = "avoid" if pool == "excluded" else "wait"
+                item["quality_state"] = reason
+                if item["group"] == "A":
+                    item["research_state"] = "不列入今日候選" if pool == "excluded" else "獨立觀察，非進場名單"
+            else:
+                item["quality_state"] = reason
+                if item["group"] == "A":
+                    item["research_state"] = "隔日優先研究，非直接買進"
         item["score"] = quality_score(item, pct_rank, staged_a=mode == "ABC")
         item["rs_percentile"] = round(pct_rank * 100)
         item["state"] = item.get("quality_state", "觀察")
@@ -512,33 +564,28 @@ def rank_candidates(items, market_returns=None, mode="ABC", legacy_returns=None)
     items.sort(key=lambda x: (-x["score"], x["code"]))
     if mode == "original":
         return items[:20]
-    # Keep separate A/B/C slots; a very high trend score cannot hide early turns.
+    # A/B main candidates are never filled with waiting or rejected stocks.
+    # C is observation only. Each independent pool has at most five per group.
     result = []
-    for group in "ABC":
-        candidates = [x for x in items if x["group"] == group]
-        if group == "A":
-            def priority(x):
-                if x["quality_status"] == "watch":
-                    return 0
-                if x["quality_status"] == "wait":
-                    return 1
-                return 2
-            candidates = sorted((x for x in candidates
-                                 if not a_watch_exclusion(x)),
-                                key=lambda x: (priority(x), -x["score"], x["code"]))
-        result.extend(candidates[:5])
-    ordered_a = iter(x for x in result if x["group"] == "A")
-    score_order = sorted(result, key=lambda x: (-x["score"], x["code"]))
-    return [next(ordered_a) if x["group"] == "A" else x for x in score_order]
+    for group in "AB":
+        result.extend([x for x in items if x["group"] == group
+                       and x["entry_pool"] == "primary"][:5])
+    if observations is not None:
+        for group in "ABC":
+            observations.extend([x for x in items if x["group"] == group
+                                 and x["entry_pool"] == "observe"][:5])
+        observations.sort(key=lambda x: (-x["score"], x["code"]))
+    return sorted(result, key=lambda x: (-x["score"], x["code"]))
 
 
 def run():
     now = datetime.now(TZ)
-    report = {"schema": 1, "a_strategy": "research_first_v2",
+    report = {"schema": 1, "a_strategy": "entry_first_v3",
               "updated_at": now.isoformat(timespec="seconds"),
               "market_date": None, "market_dates": {}, "status": "unavailable",
               "universe": 0, "eligible": 0, "history_ready": 0,
-              "scanned": 0, "candidates": [], "classic_candidates": [],
+              "scanned": 0, "candidates": [], "observations": [], "classic_candidates": [],
+              "entry_summary": {}, "entry_exclusions": [],
               "classic_total": 0, "insufficient_history": [],
               "history_gaps": [], "history_unavailable": [],
               "history_refresh": {}, "calendar_sources": [],
@@ -649,21 +696,30 @@ def run():
         report["classic_total"] = len(originals)
         report["classic_candidates"] = rank_candidates(originals, legacy_returns, mode="original")
         abc = [x for x in items if x["group"] in "ABC"]
-        report["candidates"] = rank_candidates(abc, market_returns, legacy_returns=legacy_returns)
-        a_pool = [x for x in abc if x["group"] == "A"]
-        report["a_summary"] = {
-            "trend_pool": len(a_pool),
-            "research_pool": sum(not a_watch_exclusion(x) for x in a_pool),
-            "watch": sum(not a_watch_exclusion(x) and x["quality_status"] == "watch" for x in a_pool),
-            "wait": sum(not a_watch_exclusion(x) and x["quality_status"] == "wait" for x in a_pool),
-            "avoid": sum(not a_watch_exclusion(x) and x["quality_status"] == "avoid" for x in a_pool),
-            "listed": sum(x["group"] == "A" for x in report["candidates"]),
+        report["candidates"] = rank_candidates(
+            abc, market_returns, legacy_returns=legacy_returns,
+            observations=report["observations"])
+        report["entry_summary"] = {
+            g: {
+                "trend_pool": sum(x["group"] == g for x in abc),
+                "primary": sum(x["group"] == g and x["entry_pool"] == "primary" for x in abc),
+                "observe": sum(x["group"] == g and x["entry_pool"] == "observe" for x in abc),
+                "excluded": sum(x["group"] == g and x["entry_pool"] == "excluded" for x in abc),
+                "listed": sum(x["group"] == g for x in report["candidates"]),
+                "observations_listed": sum(x["group"] == g for x in report["observations"]),
+            } for g in "ABC"
         }
-        report["a_exclusions"] = [
-            {k: x.get(k) for k in ("code", "name", "entry_type", "quality_state")}
+        report["entry_exclusions"] = [
+            {k: x.get(k) for k in ("code", "name", "group", "entry_type", "quality_state")}
             for x in sorted(abc, key=lambda x: (-x["score"], x["code"]))
-            if x["group"] == "A" and a_watch_exclusion(x)
+            if x["entry_pool"] == "excluded"
         ]
+        # Compatibility for consumers of the previous report's A summary.
+        aa = report["entry_summary"]["A"]
+        report["a_summary"] = {"trend_pool": aa["trend_pool"],
+            "research_pool": aa["primary"]+aa["observe"], "watch": aa["primary"],
+            "wait": aa["observe"], "avoid": aa["excluded"], "listed": aa["listed"]}
+        report["a_exclusions"] = [x for x in report["entry_exclusions"] if x["group"] == "A"]
         fresh = len(dates) == 2 and all(x == trade_day for x in dates.values())
         coverage = report["history_ready"]/max(1, report["eligible"])
         if coverage < 1:
@@ -719,7 +775,7 @@ def self_test():
     example = evaluate(stock, sample_bars, include_unclassified=True)
     assert example["ret1"] == -0.16 and example["ret20"] == 4.06, example
     primary = rank_candidates([dict(evaluated)])
-    assert bool(primary) == (not a_watch_exclusion(evaluated))
+    assert bool(primary) == (entry_pool(evaluated)[0] == "primary")
     assert rank_candidates([dict(evaluated)], mode="original")[0]["score"] >= 0
     # A stock below the liquidity threshold still records today's official
     # market bar if it has already been cached.

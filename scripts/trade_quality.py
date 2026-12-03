@@ -157,7 +157,7 @@ def quality_score(item, percentile, staged_a=False):
     if staged_a and group == "A" and "research_features" in item:
         f = item["research_features"]
         # 25 trend / 20 relative / 25 location / 15 volume / 15 risk.
-        # No hard caps on research score: execution vetoes are independent.
+        # Hard risk vetoes and unconfirmed setups cannot retain high entry scores.
         trend = sum(weight for key, weight in (
             ("ma20_up", 7), ("above_ma60", 5), ("above_ma20", 5),
             ("above_ma10", 3), ("macd_positive", 3), ("structure_good", 2))
@@ -177,7 +177,12 @@ def quality_score(item, percentile, staged_a=False):
         sp, rr = item.get("stop_pct"), item.get("rr")
         risk = max(0, 8 - max(0, sp-3)*1.5) if sp is not None else 0
         risk += min(7, max(0, rr*3.5)) if rr is not None else 2
-        return round(min(100, max(0, trend+relative+location+volume+risk)))
+        score = round(min(100, max(0, trend+relative+location+volume+risk)))
+        if item.get("quality_status") == "avoid":
+            return min(score, 55)
+        if item.get("quality_status") == "wait":
+            return min(score, 70)
+        return score
     relative = 25 * min(1.0, max(0.0, percentile))
     structure = {"A": 25, "B": 20, "C": 12, "O": 15}.get(group, 10)
     volume = min(10, max(0, (float(item.get("vol_ratio", 0))-0.7)*12))

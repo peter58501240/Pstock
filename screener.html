@@ -70,28 +70,29 @@ td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right
   <div><a class="link" href="index.html">← Pstock 投資儀表板</a><h1>每日智慧選股</h1>
   <p class="sub">上市＋上櫃普通股｜強勢續強／止跌轉強／潛力觀察｜收盤訊號、隔日研究</p>
   <p class="sub">當日收盤資料：證交所／櫃買中心｜歷史 K 線：Yahoo Finance，當日以官方行情校正</p>
-  <p class="sub">品質分數是研究順序，不是勝率；A 類保留等待回踩的股票，現價風控不合格仍不可視為買點。</p></div>
+  <p class="sub">先風控再評分；主要名單僅 A／B 收盤確認且風險合格者。等待確認與 C 類另列，不為湊滿名額而放寬門檻。</p></div>
   <button class="chip" id="refresh">重新讀取資料</button>
 </header>
 <div class="statgrid">
   <div class="stat"><div class="cap">行情日期</div><strong id="date">—</strong><small id="sourceDates">尚未取得</small></div>
   <div class="stat"><div class="cap">普通股母體</div><strong id="universe">—</strong><small>排除 ETF、TDR、金融</small></div>
   <div class="stat"><div class="cap">有效完成掃描</div><strong id="covered">—</strong><small id="coverage">需有 ≥70 個連續且已驗證的市場交易日</small></div>
-  <div class="stat"><div class="cap">候選總數</div><strong id="count">—</strong><small>A／B／C 研究名單</small></div>
+  <div class="stat"><div class="cap">隔日合格候選</div><strong id="count">—</strong><small id="observationCount">A／B 合格，觀察另列</small></div>
   <div class="stat"><div class="cap">原三條件完整符合</div><strong id="classicCount">—</strong><small>獨立掃描；沿用原本當日量價初篩</small></div>
 </div>
 <div id="messages" role="status" aria-live="polite"><div class="notice">資料讀取中…</div></div>
 <div class="toolbar">
-  <button class="chip active" data-group="ALL">全部</button>
+  <button class="chip active" data-group="ALL">合格候選</button>
   <button class="chip" data-group="A">A 強勢續強</button>
   <button class="chip" data-group="B">B 止跌轉強</button>
   <button class="chip" data-group="C">C 潛力觀察</button>
+  <button class="chip" data-group="OBSERVE">等待確認（獨立）</button>
   <button class="chip" data-group="ORIGINAL">原始三條件（獨立）</button>
   <div class="spacer"></div>
   <input id="query" aria-label="搜尋股票" placeholder="搜尋代號／名稱">
   <select id="readiness" aria-label="品質狀態"><option value="all">全部狀態</option>
     <option value="watch">隔日關注</option><option value="wait">等待確認</option>
-    <option value="avoid">暫不進場／不追價</option></select>
+    <option value="avoid">不合格（原策略）</option></select>
   <select id="sort" aria-label="排序"><option value="score">預設排序</option>
     <option value="rs_percentile">依相對強弱</option><option value="ret1">依當日漲幅</option><option value="ret20">依 20 日漲幅</option><option value="rr">依已知盈虧比</option><option value="stop_pct">依停損距離（小至大）</option></select>
 </div>
@@ -103,12 +104,13 @@ td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right
   <summary id="excludedSummary"></summary>
   <ul id="excludedRows" class="detail"></ul>
 </details>
-<h2>三個觀察池代表什麼？</h2>
+<h2>三種型態與名單規則</h2>
 <div class="rules">
-  <div class="rule"><strong>A｜強勢續強</strong><div>先找趨勢完整的強勢股，追蹤近 20 日突破與回踩。MACD 暫轉負或量縮不一定淘汰；現價風險不合格仍可列研究名單。布林位階只供觀察。</div></div>
-  <div class="rule"><strong>B｜止跌轉強</strong><div>率先站回 MA5／MA10，MACD 柱狀體持續改善，低點結構開始修復。</div></div>
+  <div class="rule"><strong>A｜強勢續強</strong><div>趨勢完整且進場型態確認，現價乖離、停損、盈虧比均合格才列主要名單；未確認另列觀察，漲多不追。</div></div>
+  <div class="rule"><strong>B｜止跌轉強</strong><div>率先站回 MA5／MA10，動能與低點結構改善；仍須進場型態及風控合格才列主要名單。</div></div>
   <div class="rule"><strong>C｜潛力觀察</strong><div>動能與價格開始穩定，但尚未形成確認買點；不可當成買進訊號。</div></div>
 </div>
+<p class="foot">風控硬門檻沿用原規則：MA20 正乖離不超過8%、MA10 正乖離不超過7%、有效結構停損距離不超過8%、已知盈虧比至少2R。壓力未知、支撐或型態未確認者只能進觀察區。隔日仍須核對實際價格，不是自動買進指令。</p>
 <p class="foot">當日漲跌以最新收盤與前一交易日收盤比較；20 日漲跌以 20 個交易日前收盤比較。除權息等特殊交易日，前收比較可能與看盤軟體採用的交易所參考價不同。舊版資料若未提供當日漲跌，顯示「—」，不當作 0%。</p>
 <p class="foot">上方壓力使用歷史已確認的局部高點，盈虧比以當日收盤及結構失敗線估算；若缺乏可靠壓力，不會自行捏造獲利目標或盈虧比。隔日成交價與停損滑價可能使結果改變。判斷規則為研究版，未經完整歷史回測。</p>
 <p class="foot">「原策略 x/3」分別檢驗：①MACD 柱狀體今天由負翻正，②布林通道帶寬擴大且上軌升、下軌降，③股價站上今天上揚的 MA20。這是原網友策略的額外檢核，不是 A／B／C 入選條件。</p>
@@ -124,12 +126,15 @@ const fmt=(x,d=2)=>Number.isFinite(Number(x))?Number(x).toFixed(d):"—";
 const txt=(id,s)=>$(id).textContent=s;
 function notice(text,type=""){const d=document.createElement("div");d.className="notice "+type;d.textContent=text;return d;}
 function paint(){
-  const p=payload||{},all=Array.isArray(p.candidates)?p.candidates:[];
+  const p=payload||{},current=p.a_strategy==="entry_first_v3";
+  const all=current&&Array.isArray(p.candidates)?p.candidates.filter(x=>x.entry_pool==="primary"):[];
+  const observations=current&&Array.isArray(p.observations)?p.observations.filter(x=>x.entry_pool==="observe"):[];
   txt("date",p.market_date||"—");
   txt("universe",p.universe??"—");
   txt("covered",(p.history_ready??0)+" / "+(p.eligible??0));
   txt("coverage",p.eligible?"交易日曆驗證通過 "+Math.round((p.history_ready||0)/p.eligible*100)+"%":"資料未完成");
-  txt("count",all.length);
+  txt("count",current&&["ready","partial"].includes(p.status)?all.length:"—");
+  txt("observationCount",current?"獨立觀察 "+observations.length+" 檔（最多每類5檔）":"等待新版掃描");
   txt("classicCount",p.classic_total??"—");
   txt("sourceDates",Object.entries(p.market_dates||{}).map(([k,v])=>k+"："+v).join(" ／ ")||"未取得行情");
   const box=$("messages");box.innerHTML="";
@@ -139,11 +144,14 @@ function paint(){
   if((p.calendar_sources||[]).length){
     box.append(notice("交易日曆交叉驗證："+(p.calendar_sources||[]).join("、")+"｜最新行情以證交所與櫃買中心為準。"));
   }
-  if(p.a_summary){
-    const a=p.a_summary;
-    box.append(notice("A 類：趨勢池 "+a.trend_pool+" 檔｜可研究 "+a.research_pool+
-      " 檔｜優先關注 "+a.watch+"、等待確認 "+a.wait+"、暫不進場 "+a.avoid+
-      "｜顯示前 "+a.listed+" 檔。"));
+  if(!current){
+    box.append(notice("尚未取得新版風控掃描資料；不將舊版候選誤認為合格股票。","warn"));
+  }else if(p.entry_summary){
+    const counts=["A","B","C"].map(g=>{
+      const s=p.entry_summary[g]||{};
+      return g+"：合格 "+(s.primary??0)+"、觀察 "+(s.observe??0)+"、排除 "+(s.excluded??0);
+    });
+    box.append(notice(counts.join(" ｜ ")+"。主名單 A／B 各最多5檔，不足不補；C 僅觀察。"));
   }
   if(p.research_liquid!==undefined){
     box.append(notice("A 類量價初篩採當日基本流動性＋近20日均量／均成交金額，或原當日量價門檻。符合研究流動性 "+
@@ -168,24 +176,26 @@ function paint(){
   for(const m of (p.errors||[]).slice(0,5))box.append(notice(m,"error"));
   const q=$("query").value.trim();
   const key=$("sort").value;
-  const pool=group==="ORIGINAL"?(p.classic_candidates||[]):all;
+  const pool=group==="ORIGINAL"?(p.classic_candidates||[]):group==="OBSERVE"?observations:group==="C"?observations.filter(x=>x.group==="C"):all;
   const qualityFilter=$("readiness").value;
-  let filtered=pool.filter(x=>(group==="ALL"||group==="ORIGINAL"||x.group===group)
+  let filtered=pool.filter(x=>(group==="ALL"||group==="ORIGINAL"||group==="OBSERVE"||x.group===group)
     &&(qualityFilter==="all"||x.quality_status===qualityFilter)
     &&(!q||String(x.code).includes(q)||String(x.name).includes(q)));
   // Preserve the server's staged A priority and existing score order.
   if(key!=="score")filtered.sort((a,b)=>key==="stop_pct"?(Number(a.stop_pct??999)-Number(b.stop_pct??999)):
     Number(b[key]??-999)-Number(a[key]??-999));
-  const exclusions=(p.a_exclusions||[]).filter(x=>!q||String(x.code).includes(q)||String(x.name).includes(q));
-  $("excludedA").hidden=!(group==="A"||group==="ALL")||!exclusions.length;
-  txt("excludedSummary","A 類結構失敗／不列入研究池（"+exclusions.length+" 檔）");
-  $("excludedRows").innerHTML=exclusions.map(x=>"<li>"+esc(x.code+" "+x.name+"："+
+  const exclusions=(current?(p.entry_exclusions||[]):[]).filter(x=>(group==="ALL"||group==="OBSERVE"||x.group===group)&&(!q||String(x.code).includes(q)||String(x.name).includes(q)));
+  $("excludedA").hidden=group==="ORIGINAL"||!exclusions.length;
+  txt("excludedSummary","風控排除紀錄（"+exclusions.length+" 檔；不占候選名額）");
+  $("excludedRows").innerHTML=exclusions.map(x=>"<li>"+esc(x.group+"｜"+x.code+" "+x.name+"："+
     (x.quality_state||x.entry_type||"不列入"))+"</li>").join("");
   const tbody=$("rows");tbody.innerHTML="";
   $("empty").hidden=filtered.length!==0;
   $("empty").textContent=group==="ORIGINAL"
     ?"目前沒有完整符合原三條件的個股，或符合目前的品質篩選條件者。"
-    :"此類別目前沒有符合研究條件的股票，或沒有符合所選進場狀態的股票。";
+    :!current||!["ready","partial"].includes(p.status)?"新版掃描資料尚未就緒，無法確認合格檔數。"
+    :group==="OBSERVE"||group==="C"?"目前沒有符合所選觀察條件的股票。"
+    :q||qualityFilter!=="all"?"沒有符合篩選條件的合格候選。":"目前沒有符合進場風控及型態確認的股票；不強迫湊滿名額。";
   for(const x of filtered){
     const tr=document.createElement("tr");
     const priceChange=(label,value)=>{

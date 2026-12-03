@@ -3,7 +3,7 @@ import unittest
 from datetime import date, timedelta
 
 from staged_retest import apply_staged_retest, bollinger_position, scan_retest
-from run_screener import evaluate, rank_candidates, a_research_details, research_liquidity
+from run_screener import evaluate, rank_candidates, a_research_details, research_liquidity, entry_pool
 from trade_quality import quality_score
 
 
@@ -83,11 +83,39 @@ class RetestTest(unittest.TestCase):
         prospect = apply_staged_retest(risky, b+[x,y,z], "A")
         self.assertEqual(prospect["quality_status"], "avoid")
         self.assertEqual(prospect["quality_state"], "停損過遠")
-        high = {"code":"2330","group":"A","quality_status":"avoid","_ret20":100}
-        watch = {"code":"1101","group":"A","quality_status":"watch","_ret20":3}
-        wait = {"code":"2454","group":"A","quality_status":"wait","_ret20":9}
-        self.assertEqual([i["code"] for i in rank_candidates([high,watch,wait])],
-                         ["1101","2454","2330"])
+        base = {"group":"A","quality_status":"watch","entry_confirmed_at_close":True,
+                "close":100,"stop":96,"stop_pct":4,"rr":2.5,"resistance":110,
+                "dist_ma20":3,"dist_ma10":2,"stop_source":"近期確認轉折低點",
+                "research_features":{"liquid_today":True}, "_ret20":3}
+        high = {**base,"code":"2597","quality_status":"avoid","quality_state":"乖離過大，不追價",
+                "dist_ma20":11.53,"_ret20":22.49}
+        watch = {**base,"code":"1101"}
+        wait = {**base,"code":"2454","quality_status":"wait","entry_confirmed_at_close":False}
+        obs = []
+        self.assertEqual([i["code"] for i in rank_candidates([high,watch,wait], observations=obs)],
+                         ["1101"])
+        self.assertEqual([i["code"] for i in obs], ["2454"])
+        self.assertLessEqual(high["score"],55)
+        self.assertLessEqual(wait["score"],70)
+        self.assertEqual(high["entry_pool"],"excluded")
+        def candidate(code, **kw):
+            return {**base,"code":code,**kw}
+        for overrides in (
+                {"dist_ma20":8.01}, {"dist_ma10":7.01}, {"stop_pct":8.01},
+                {"rr":1.99}, {"stop":None}, {"research_excluded":True}):
+            self.assertEqual(entry_pool(candidate("1234",**overrides))[0],"excluded")
+        for overrides in ({"rr":None}, {"group":"B","rr":None},
+                          {"group":"C"}, {"entry_confirmed_at_close":False},
+                          {"stop_source":"前 10 日區間低點（待確認）"}):
+            self.assertEqual(entry_pool(candidate("1234",**overrides))[0],"observe")
+        # No filler, even when all candidates have strong past returns.
+        obs = []
+        self.assertEqual(rank_candidates([candidate("2597",dist_ma20=11.53),
+                         candidate("2504",rr=.09)], observations=obs),[])
+        self.assertEqual(obs,[])
+        self.assertEqual(len(rank_candidates([candidate(str(i)) for i in range(10)])),5)
+        # Original strategy still returns its original independently ranked signal.
+        self.assertEqual(len(rank_candidates([candidate("2597",quality_status="avoid")],mode="original")),1)
         sample = {"group":"A","quality_status":"watch","entry_type":"量縮回踩止跌",
                   "vol_ratio":1.4,"retest_state":"confirmed","retest_min_volume_ratio":.9}
         stronger = {**sample,"vol_ratio":.8,"retest_min_volume_ratio":.7}
