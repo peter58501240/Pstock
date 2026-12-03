@@ -641,6 +641,7 @@ def run():
                 report["warnings"].append(f"{code} 下載異常：{why}")
 
         items = []
+        lab_inputs = []
         originals = []
         market_returns = []
         legacy_returns = []
@@ -681,6 +682,7 @@ def run():
             if not (legacy_ok or research_ok):
                 continue
             report["research_liquid"] += 1
+            lab_inputs.append((stock, continuous))
             ret = (float(continuous[-1][4])/float(continuous[-21][4])-1)*100
             market_returns.append(ret)
             if legacy_ok:
@@ -720,6 +722,26 @@ def run():
             "research_pool": aa["primary"]+aa["observe"], "watch": aa["primary"],
             "wait": aa["observe"], "avoid": aa["excluded"], "listed": aa["listed"]}
         report["a_exclusions"] = [x for x in report["entry_exclusions"] if x["group"] == "A"]
+        # Independent experimental branch; failures cannot alter the existing ranking.
+        try:
+            import opportunity_lab as lab
+            plans, diagnostics = lab.select(lab_inputs)
+            report["opportunity_lab"] = {
+                "version": lab.VERSION, "status": "ready", "candidates": plans,
+                "diagnostics": diagnostics, "old_diagnostics": lab.old_diagnostics(abc)}
+            print("Opportunity lab "+json.dumps(diagnostics, ensure_ascii=False), flush=True)
+            print("Old gate diagnostics "+json.dumps(report["opportunity_lab"]["old_diagnostics"], ensure_ascii=False), flush=True)
+            try:
+                comparison = lab.replay(history, stocks, calendar, evaluate, rank_candidates,
+                                        research_prefilter, research_liquidity, legacy_liquidity)
+                report["opportunity_lab"]["replay"] = comparison
+                print("Opportunity replay "+json.dumps(comparison, ensure_ascii=False), flush=True)
+            except Exception as exc:
+                report["opportunity_lab"]["replay"] = {"status":"error","error":str(exc)}
+        except Exception as exc:
+            report["opportunity_lab"] = {"status":"error","error":str(exc)}
+            print("Opportunity lab error: "+str(exc), flush=True)
+
         fresh = len(dates) == 2 and all(x == trade_day for x in dates.values())
         coverage = report["history_ready"]/max(1, report["eligible"])
         if coverage < 1:
@@ -790,6 +812,8 @@ def self_test():
     assert cache["2330"][-1][0] == bars[-1][0]
     assert cache["2330"][-1][5] == 1000
     assert quality_self_test()
+    import opportunity_lab
+    assert opportunity_lab.self_test()
     history_self_test()
     assert set(evaluated["classic"]) == {"macd_flip", "bb_true_open", "ma20_rising"}
     assert evaluated["classic_match_count"] == sum(evaluated["classic"].values())
