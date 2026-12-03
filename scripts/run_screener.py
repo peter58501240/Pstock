@@ -448,7 +448,9 @@ def a_research_details(q, close, ma10, ma20, ma60, ma20_old, macd_hist,
         # A price below the identified support is not a plausible entry.
         if cap > stop and cap >= support:
             ceiling = cap
-    liquid_today = legacy_liquidity(stock)
+    # Use the validated final K-line, including in standalone strategy tests.
+    today = {"close": close, "volume": float(bars[-1][5])} if bars else stock
+    liquid_today = legacy_liquidity(today)
     state = q.get("quality_status")
     # Current-day thin trading cannot be labeled executable merely because
     # the 20-day averages are healthy. Preserve it as research.
