@@ -112,38 +112,33 @@
 
 
 
-/* Portfolio overview: light, integrated with Pstock's existing visual system. */
-.portfolio-hero{background:#fff;color:#172033;border:1px solid #e2e8f0;border-radius:18px;padding:22px 24px;margin-bottom:12px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:center;font-variant-numeric:tabular-nums;box-shadow:var(--shadow)}
-.ph-data,.ph-chart{min-width:0}
-.ph-head{display:flex;justify-content:space-between;align-items:center;gap:8px;color:#64748b;font-size:14px;font-weight:650}
-.ph-eye{display:grid;place-items:center;width:36px;height:36px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;color:#64748b;cursor:pointer;flex-shrink:0}
-.ph-eye svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+/* Overview cards: match the original Pstock layout, with compact return lines. */
+.portfolio-overview{margin-bottom:12px;font-variant-numeric:tabular-nums}
+.ph-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+.ph-head-left{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.ph-head-left .title{font-size:17px}
+.ph-head-left small{color:#64748b;font-size:11px}
+.ph-head-right{display:flex;align-items:center;gap:8px;min-width:0}
+#sourceNote{color:#64748b;font-size:11px;text-align:right}
+.ph-eye{display:grid;place-items:center;width:32px;height:32px;border:1px solid var(--line);border-radius:9px;background:#fff;color:#64748b;cursor:pointer;flex-shrink:0}
+.ph-eye svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .ph-eye:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
-.ph-market{font-size:clamp(29px,4.2vw,43px);font-weight:850;letter-spacing:-.035em;line-height:1.25;margin:2px 0 16px;overflow-wrap:anywhere;color:#172033}
-.ph-metric{display:grid;grid-template-columns:minmax(100px,auto) minmax(0,1fr);align-items:baseline;gap:10px;margin:10px 0;font-size:15px}
-.ph-metric>span:first-child{color:#64748b;white-space:nowrap}
-.ph-number{font-weight:750;min-width:0;display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px}
-.ph-amount,.ph-percent{white-space:nowrap}
-.ph-percent{font-size:.82em;font-weight:650}
-.portfolio-hero .red{color:#dc2626!important}.portfolio-hero .green{color:#07883f!important}
-.ph-total{border-top:1px solid #e2e8f0;margin-top:14px;padding-top:13px}
-.ph-total .ph-number{font-size:clamp(20px,2.6vw,25px);letter-spacing:-.015em}
-.ph-total .ph-percent{font-size:.65em;letter-spacing:0}
-.ph-foot{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px 14px;color:#64748b;font-size:12px;margin-top:12px}
-.ph-foot strong{color:#172033;font-weight:750}
-.ph-chart{padding:15px 16px 12px;border:1px solid #e5edf8;border-radius:14px;background:linear-gradient(180deg,#f8fbff,#fff)}
-.ph-chart-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;color:#334155;font-size:14px;font-weight:750;margin-bottom:12px}
-.ph-chart-title small{color:#64748b;font-size:11px;font-weight:400}
-.ph-chart svg{display:block;width:100%;height:162px;overflow:visible}
-.ph-chart-dates{display:flex;justify-content:space-between;color:#64748b;font-size:11px;gap:6px;margin-top:7px}
-.ph-chart-note{color:#64748b;font-size:11px;line-height:1.55;margin-top:9px;min-height:17px}
-.ph-empty{display:grid;place-items:center;min-height:162px;color:#64748b;font-size:13px;border:1px dashed #cbd5e1;border-radius:10px;text-align:center;padding:12px}
-.ph-private [data-private]{position:relative;visibility:hidden}.ph-private [data-private]::after{content:"••••";visibility:visible;position:absolute;inset:0;white-space:nowrap;color:#64748b}
-.ph-private .ph-chart-content{visibility:hidden}
-.ph-private .ph-number{color:#64748b!important}
-.ph-secondary{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin-bottom:10px}
-@media(max-width:820px){.portfolio-hero{grid-template-columns:minmax(0,1fr);gap:16px;padding:17px 16px;border-radius:15px}.ph-metric{grid-template-columns:90px minmax(0,1fr);font-size:14px;gap:7px;margin:9px 0}.ph-market{font-size:34px}.ph-chart{padding:12px 10px 10px}.ph-chart svg{height:118px}.ph-empty{min-height:118px}.ph-secondary{grid-template-columns:1fr}}
-@media(max-width:360px){.portfolio-hero{padding:14px 12px}.ph-market{font-size:29px}.ph-metric{font-size:13px;grid-template-columns:78px minmax(0,1fr)}.ph-number{gap:2px 5px}.ph-total .ph-number{font-size:19px}.ph-foot{gap:5px 10px}}
+.ph-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.ph-stat{min-width:0;min-height:105px;padding:14px 15px;display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:5px}
+.ph-stat .label{font-weight:650;color:#64748b;line-height:1.4}
+.ph-number{position:relative;display:flex;flex-direction:column;gap:4px;min-width:0;max-width:100%;font-size:clamp(20px,2.5vw,27px);line-height:1.18;font-weight:850;letter-spacing:-.025em}
+.ph-amount{max-width:100%;overflow-wrap:anywhere}
+.ph-percent{font-size:13px;font-weight:750;letter-spacing:0;line-height:1.4}
+.ph-stat .hint{margin-top:auto;line-height:1.4}
+.ph-total-card{border-color:#dce3ed}
+.ph-total-card .ph-number{font-weight:900}
+.ph-private [data-private]{position:relative;visibility:hidden}
+.ph-private [data-private]::after{content:"••••";visibility:visible;position:absolute;inset:0;white-space:nowrap;color:#64748b}
+.ph-account{margin-bottom:10px}
+.ph-account .note{line-height:1.55;margin-top:10px}
+@media(max-width:820px){.ph-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.ph-stat{min-height:100px;padding:12px}.ph-number{font-size:clamp(18px,5.2vw,24px)}.ph-percent{font-size:12px}.ph-head-left{gap:5px}.ph-head-left .title{font-size:16px}}
+@media(max-width:360px){.ph-stat{padding:10px;min-height:98px}.ph-number{font-size:18px}.ph-head-left small{display:none}}
 
 </style>
 </head>
@@ -166,34 +161,28 @@
   </div>
 
   <section id="overview" class="section active">
-    <div class="portfolio-hero" id="portfolioHero">
-      <div class="ph-data">
-        <div class="ph-head"><span>總市值</span><button type="button" class="ph-eye" id="portfolioPrivacy" aria-label="隱藏總覽金額" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/><path id="portfolioEyeSlash" d="M3 3l18 18" style="display:none"/></svg></button></div>
-        <div id="marketValue" class="ph-market" data-private>--</div>
-        <div class="ph-metric"><span id="portfolioDailyLabel">當日變動</span><span id="portfolioDaily" class="ph-number" data-private>--</span></div>
-        <div class="ph-metric"><span>未實現損益</span><span id="unrealized" class="ph-number" data-private>--</span></div>
-        <div class="ph-metric"><span>已實現損益</span><span id="portfolioRealized" class="ph-number" data-private title="累積已實現投資收益（含股息及折讓）÷ 已出售持股成本">--</span></div>
-        <div class="ph-metric ph-total"><span>累積損益</span><span id="totalPnl" class="ph-number" data-private title="累積損益 ÷ 原始股票本金">--</span></div>
-        <div class="ph-foot"><span>現金 <strong id="cashValue" data-private>--</strong></span><span id="sourceNote">行情讀取中</span></div>
+    
+<div class="portfolio-overview" id="portfolioHero">
+      <div class="ph-head">
+        <div class="ph-head-left"><div class="title">投資總覽</div><small>金額：新台幣</small></div>
+        <div class="ph-head-right"><span id="sourceNote">行情讀取中</span><button type="button" class="ph-eye" id="portfolioPrivacy" aria-label="隱藏總覽金額" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/><path id="portfolioEyeSlash" d="M3 3l18 18" style="display:none"/></svg></button></div>
       </div>
-      <div class="ph-chart">
-        <div class="ph-chart-title"><span>近一個月持股市值</span><small>每日收盤</small></div>
-        <div id="portfolioChartContent" class="ph-chart-content"><div class="ph-empty">歷史行情讀取中</div></div>
-        <div id="portfolioChartNote" class="ph-chart-note">依實際交易日期及當日持股股數計算，不含現金。</div>
+      <div class="ph-cards">
+        <div class="card ph-stat"><div class="label">總市值</div><div id="marketValue" class="ph-number" data-private>--</div><div class="hint">目前持股現值</div></div>
+        <div class="card ph-stat ph-total-card"><div class="label">累積損益</div><div id="totalPnl" class="ph-number" data-private title="累積損益 ÷ 原始股票本金">--</div><div class="hint">以本金為報酬率基準</div></div>
+        <div class="card ph-stat"><div class="label">未實現損益</div><div id="unrealized" class="ph-number" data-private>--</div><div class="hint">已扣預估賣出費稅</div></div>
+        <div class="card ph-stat"><div class="label">已實現損益</div><div id="portfolioRealized" class="ph-number" data-private title="累積已實現投資收益（含股息及折讓）÷ 已出售持股成本">--</div><div class="hint">含股息及折讓</div></div>
+        <div class="card ph-stat"><div class="label" id="portfolioDailyLabel">當日變動</div><div id="portfolioDaily" class="ph-number" data-private>--</div><div class="hint">持股價格變動</div></div>
+        <div class="card ph-stat"><div class="label">交割後現金</div><div id="cashValue" class="ph-number" data-private>--</div><div class="hint">含已確認交割款</div></div>
+        <div class="card ph-stat"><div class="label">核心股票本金</div><div id="portfolioCapital" class="ph-number" data-private>--</div><div class="hint">固定績效基準</div></div>
+        <div class="card ph-stat"><div class="label">目前持股成本</div><div id="stockCost" class="ph-number" data-private>--</div><div class="hint">含買進手續費</div></div>
       </div>
-    </div>
-    <div class="ph-secondary">
-      <div class="card">
+      <div class="card ph-account">
         <div class="title">帳戶結構</div>
-        <div class="row"><span class="l">目前實際帳戶資產</span><span id="actualAssets" class="r">--</span></div>
-        <div class="row"><span class="l">先前淨挪作私用</span><span class="r green">30,000</span></div>
-        <div class="row"><span class="l">還原後總資產</span><span id="restoredAssets" class="r">--</span></div>
-      </div>
-      <div class="card">
-        <div class="title">投資成本</div>
-        <div class="row"><span class="l">核心股票本金</span><span class="r">300,000</span></div>
-        <div class="row"><span class="l">目前持股成本</span><span id="stockCost" class="r">--</span></div>
-        <div class="note">未實現損益已扣預估賣出費稅。已實現報酬率以已出售持股成本為分母（收益含股息及折讓），累積報酬率以原始本金為分母。</div>
+        <div class="row"><span class="l">目前實際帳戶資產</span><span id="actualAssets" class="r" data-private>--</span></div>
+        <div class="row"><span class="l">先前淨挪作私用</span><span id="portfolioPrivateNet" class="r green" data-private>--</span></div>
+        <div class="row"><span class="l">還原後總資產</span><span id="restoredAssets" class="r" data-private>--</span></div>
+        <div class="note">已實現報酬率以已出售持股成本為分母（收益含股息及折讓），累積報酬率以原始本金為分母。</div>
       </div>
     </div>
     <div class="summarybar">
@@ -1194,44 +1183,10 @@ function renderHoldingsStrengthBoard(rows){
 }
 
 
-let portfolioHistory=null,portfolioChartLoaded=false;
+let portfolioHistory=null;
 function portfolioDay(){
   const p=taipeiNowParts();
   return p.year+"-"+p.month+"-"+p.day;
-}
-function portfolioHistorySeries(payload,asof,calendarEnd){
-  // Every position is reconstructed from executed trades, never today's share count.
-  const records=Object.entries(transactionRecords);
-  if(records.some(([,r])=>!r.complete))return {points:[],missing:0,reason:"交易紀錄不完整"};
-  const maps=new Map(), sessions=new Set();
-  for(const [code,r] of records){
-    const bars=payload?.tickers?.[code]?.bars||[];
-    const m=new Map();
-    for(const b of bars){
-      if(typeof b.date==="string"&&b.date<=calendarEnd&&Number.isFinite(Number(b.close))&&Number(b.close)>0){
-        m.set(b.date,Number(b.close));sessions.add(b.date);
-      }
-    }
-    maps.set(code,m);
-  }
-  const cutoff=new Date(asof+"T12:00:00+08:00");
-  cutoff.setUTCDate(cutoff.getUTCDate()-30);
-  const first=cutoff.toISOString().slice(0,10);
-  const days=[...sessions].filter(d=>d>=first&&d<=calendarEnd).sort();
-  const points=[];let missing=0;
-  for(const day of days){
-    let value=0,valid=true;
-    for(const [code,r] of records){
-      const qty=r.trades.reduce((n,t)=>t.date<=day?n+(t.side==="buy"?t.qty:-t.qty):n,0);
-      if(qty<0){valid=false;break;}
-      if(qty===0)continue;
-      const close=maps.get(code)?.get(day);
-      if(!Number.isFinite(close)){valid=false;break;}
-      value+=Math.round(qty*close);
-    }
-    if(valid)points.push({date:day,value});else missing++;
-  }
-  return {points,missing,reason:""};
 }
 function portfolioDailyChange(rows,payload,day){
   // For live quotes use their previous-close field only with a full quote set
@@ -1252,37 +1207,14 @@ function portfolioDailyChange(rows,payload,day){
   }
   return base>0?{amount:Math.round(current-base),pct:100*(current-base)/base,live:!!(during&&liveOk&&rows.every(r=>livePrices[r.code]&&Number.isFinite(r.prev)&&r.prev>0))}:null;
 }
-function renderPortfolioChart(){
-  if(!portfolioHistory)return;
-  const content=$("portfolioChartContent"),note=$("portfolioChartNote");
-  const today=portfolioDay(),p=taipeiNowParts(),mins=Number(p.hour)*60+Number(p.minute);
-  // Never plot an intraday Yahoo bar as a finished daily close.
-  const prior=new Date(Date.parse(today+"T12:00:00+08:00")-86400000).toISOString().slice(0,10);
-  const end=mins>=13*60+30&&pricePayload.market_date===today?today:prior;
-  const {points,missing,reason}=portfolioHistorySeries(portfolioHistory,today,end);
-  if(points.length<2){
-    content.innerHTML='<div class="ph-empty">歷史收盤資料不足，暫無走勢</div>';
-    note.textContent=reason||"僅使用實際完整的歷史收盤資料。";
-    return;
-  }
-  const w=600,h=150,pad=5,values=points.map(p=>p.value),lo=Math.min(...values),hi=Math.max(...values),range=Math.max(hi-lo,1),span=Math.max(1,Date.parse(points.at(-1).date)-Date.parse(points[0].date));
-  const xy=points.map(p=>[pad+(w-2*pad)*(Date.parse(p.date)-Date.parse(points[0].date))/span,pad+(h-2*pad)*(hi-p.value)/range]);
-  const line=xy.map((p,i)=>(i?"L":"M")+p[0].toFixed(2)+" "+p[1].toFixed(2)).join(" ");
-  const area=line+" L "+xy.at(-1)[0].toFixed(2)+" "+h+" L "+xy[0][0].toFixed(2)+" "+h+" Z";
-  const fmt=d=>d.slice(5).replace(/^0/,"").replace("-0","/").replace("-","/");
-  const labelIndices=[...new Set([0,Math.round((points.length-1)/3),Math.round(2*(points.length-1)/3),points.length-1])];
-  content.innerHTML='<svg viewBox="0 0 600 150" preserveAspectRatio="none" role="img" aria-label="近一個月持股市值收盤走勢"><defs><linearGradient id="phGradient" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop offset="0" stop-color="#3b82f6" stop-opacity=".26"/><stop offset="1" stop-color="#3b82f6" stop-opacity=".025"/></linearGradient></defs><path d="'+area+'" fill="url(#phGradient)"/><path d="'+line+'" fill="none" stroke="#2563eb" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/></svg><div class="ph-chart-dates">'+labelIndices.map(i=>'<span>'+fmt(points[i].date)+'</span>').join("")+'</div>';
-  note.textContent="依當日持股與收盤價還原，不含現金。"+(missing?" 略過 "+missing+" 個缺價交易日。":"");
-}
 async function loadPortfolioHistory(){
-  if(portfolioChartLoaded)return;
+  if(portfolioHistory)return;
   try{
     portfolioHistory=await loadHistory();
-    portfolioChartLoaded=true;
-    renderPortfolioChart();render();
+    render();
   }catch(e){
-    $("portfolioChartContent").innerHTML='<div class="ph-empty">歷史行情暫時無法取得</div>';
-    $("portfolioChartNote").textContent="不以預估資料代替歷史收盤。";
+    // Live previous-close quotes can still supply daily changes.
+    // If official history is unavailable, keep the missing value as a dash.
   }
 }
 function bindPortfolioPrivacy(){
@@ -1329,16 +1261,18 @@ function renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,t
     const el=$(id);
     el.replaceChildren();
     const amount=document.createElement("span");amount.className="ph-amount";
-    amount.textContent=Number.isFinite(n)?sign(n)+" 元":"—";el.append(amount);
+    amount.textContent=Number.isFinite(n)?sign(n):"—";el.append(amount);
     if(Number.isFinite(p)){
       const rate=document.createElement("span");rate.className="ph-percent";
-      rate.textContent="("+pct(p)+")";el.append(rate);
+      rate.textContent=pct(p);el.append(rate);
     }
     color(el,n);
   };
   $("marketValue").textContent=money(marketValue);
   $("cashValue").textContent=money(CASH);
-  $("stockCost").textContent=nf.format(totalCost);
+  $("stockCost").textContent=money(totalCost);
+  $("portfolioCapital").textContent=money(CAPITAL);
+  $("portfolioPrivateNet").textContent=nf.format(PRIVATE_NET);
   pair("unrealized",unrealized,totalCost?100*unrealized/totalCost:null);
   const soldCost=portfolioRealizedCost(totalCost);
   pair("portfolioRealized",REALIZED_TOTAL,soldCost?100*REALIZED_TOTAL/soldCost:null);
