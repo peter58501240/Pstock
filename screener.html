@@ -43,6 +43,24 @@ td:nth-child(1){grid-column:1 / 3}td:nth-child(2){grid-column:3}td:nth-child(3){
 td:nth-child(4){grid-column:1}td:nth-child(5){grid-column:2}td:nth-child(6){grid-column:3}td:nth-child(7){grid-column:4}
 td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right!important}
 .reason{max-width:none}}
+.quote-cell{min-width:112px;font-variant-numeric:tabular-nums}
+.quote-close{display:block;font-size:17px;line-height:1.35;margin-bottom:5px}
+.price-change{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12px;font-weight:700;white-space:nowrap;margin-top:4px}
+.price-period{font-size:11px;color:var(--muted);font-weight:500}.flat{color:var(--muted)}
+@media(max-width:900px){
+  tr{grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 10px;padding:16px}
+  td{min-width:0;overflow-wrap:anywhere}
+  td:nth-child(4){grid-column:1 / 3}
+  td:nth-child(5){grid-column:3 / 5}
+  td:nth-child(6){grid-column:1 / 3}
+  td:nth-child(7){grid-column:3 / 5}
+  td:nth-child(8){grid-column:1 / 5;padding-top:10px;border-top:1px solid #edf0f5}
+  td:nth-child(9){grid-column:1 / 5;text-align:right!important}
+  td:nth-child(9):before{display:none}
+  .quote-cell{min-width:0}.quote-close{font-size:20px}
+  .price-change{justify-content:flex-start;gap:10px}
+  .price-period{min-width:34px}
+}
 @media(max-width:440px){.stat strong{font-size:20px}.toolbar .spacer{display:none}input{max-width:none}.wrap{padding:14px 9px 35px}}
 </style>
 </head>
@@ -75,10 +93,10 @@ td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right
     <option value="watch">隔日關注</option><option value="wait">等待確認</option>
     <option value="avoid">暫不進場／不追價</option></select>
   <select id="sort" aria-label="排序"><option value="score">預設排序</option>
-    <option value="rs_percentile">依相對強弱</option><option value="ret20">依 20 日漲幅</option><option value="rr">依已知盈虧比</option><option value="stop_pct">依停損距離（小至大）</option></select>
+    <option value="rs_percentile">依相對強弱</option><option value="ret1">依當日漲幅</option><option value="ret20">依 20 日漲幅</option><option value="rr">依已知盈虧比</option><option value="stop_pct">依停損距離（小至大）</option></select>
 </div>
 <div class="panel"><table>
-<thead><tr><th>股票</th><th>階段</th><th>品質分數</th><th>收盤／20 日</th><th>相對強弱</th><th>型態／乖離</th><th>結構失敗線</th><th style="text-align:left">壓力／盈虧比／品質判斷</th><th>圖表</th></tr></thead>
+<thead><tr><th>股票</th><th>階段</th><th>品質分數</th><th>收盤與漲跌幅</th><th>相對強弱</th><th>型態／乖離</th><th>結構失敗線</th><th style="text-align:left">壓力／盈虧比／品質判斷</th><th>圖表</th></tr></thead>
 <tbody id="rows"><tr><td colspan="9">載入中…</td></tr></tbody>
 </table><div id="empty" class="empty" hidden>此類別目前沒有候選股票。</div></div>
 <details id="excludedA" class="notice" hidden>
@@ -91,6 +109,7 @@ td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right
   <div class="rule"><strong>B｜止跌轉強</strong><div>率先站回 MA5／MA10，MACD 柱狀體持續改善，低點結構開始修復。</div></div>
   <div class="rule"><strong>C｜潛力觀察</strong><div>動能與價格開始穩定，但尚未形成確認買點；不可當成買進訊號。</div></div>
 </div>
+<p class="foot">當日漲跌以最新收盤與前一交易日收盤比較；20 日漲跌以 20 個交易日前收盤比較。除權息等特殊交易日，前收比較可能與看盤軟體採用的交易所參考價不同。舊版資料若未提供當日漲跌，顯示「—」，不當作 0%。</p>
 <p class="foot">上方壓力使用歷史已確認的局部高點，盈虧比以當日收盤及結構失敗線估算；若缺乏可靠壓力，不會自行捏造獲利目標或盈虧比。隔日成交價與停損滑價可能使結果改變。判斷規則為研究版，未經完整歷史回測。</p>
 <p class="foot">「原策略 x/3」分別檢驗：①MACD 柱狀體今天由負翻正，②布林通道帶寬擴大且上軌升、下軌降，③股價站上今天上揚的 MA20。這是原網友策略的額外檢核，不是 A／B／C 入選條件。</p>
 <p class="foot">資料品質保護：對照每日市場交易日曆，只有至少 70 個連續交易日的有效日 K 可計算技術指標。若曾停牌、資料供應商漏日或排程中斷，必須補齊或累積足夠新的連續交易日；不會推估或捏造缺失價格。最新收盤使用官方行情，歷史由 Yahoo 重新補抓。</p>
@@ -169,7 +188,11 @@ function paint(){
     :"此類別目前沒有符合研究條件的股票，或沒有符合所選進場狀態的股票。";
   for(const x of filtered){
     const tr=document.createElement("tr");
-    const pctCls=Number(x.ret20)>=0?"pos":"neg";
+    const priceChange=(label,value)=>{
+      const valid=typeof value==="number"&&Number.isFinite(value);
+      const tone=valid?(value>0?"pos":value<0?"neg":"flat"):"flat";
+      return '<div class="price-change"><span class="price-period">'+label+'</span><span class="'+tone+'">'+(valid?(value>0?"+":"")+fmt(value)+"%":"—")+'</span></div>';
+    };
     const stateCls=x.quality_status==="avoid"?"avoid":x.quality_status==="watch"?"watch":"wait";
     const stopText=x.stop===null||x.stop===undefined?"—":fmt(x.stop);
     const riskText=x.stop_pct===null||x.stop_pct===undefined?"—":"−"+fmt(x.stop_pct)+"%";
@@ -188,7 +211,7 @@ function paint(){
       '<td data-label="股票"><div class="ticker">'+esc(x.name)+' <small>'+esc(x.code)+' · '+esc(x.market)+'</small></div></td>'+
       '<td data-label="階段"><span class="group '+esc(x.group)+'">'+esc(stageLabel)+'</span></td>'+
       '<td data-label="綜合分數"><span class="score">'+esc(x.score)+'</span><div class="detail">原三條件 '+(x.classic_match_count??"—")+'/3</div></td>'+
-      '<td data-label="收盤／20 日"><span class="metric">'+fmt(x.close)+'</span><br><span class="'+pctCls+'">'+(x.ret20>0?"+":"")+fmt(x.ret20)+'%</span></td>'+
+      '<td data-label="收盤價" class="quote-cell"><strong class="quote-close">'+fmt(x.close)+'</strong>'+priceChange("當日",x.ret1)+priceChange("20 日",x.ret20)+'</td>'+
       '<td data-label="相對強弱">前 '+Math.max(1,100-Number(x.rs_percentile||0))+'%</td>'+
       '<td data-label="型態／乖離"><div class="quality">'+esc(x.entry_type||"未分類")+'</div><div class="detail">距 MA20 '+(x.dist_ma20>0?"+":"")+fmt(x.dist_ma20)+'%</div><div class="detail">ATR14 '+fmt(x.atr14,2)+'</div>'+retestInfo+'</td>'+
       '<td data-label="結構失敗線"><b>'+stopText+'</b><div class="detail">參考風險 '+riskText+'</div><div class="detail">'+esc(x.stop_source||"—")+'</div></td>'+

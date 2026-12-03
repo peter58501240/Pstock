@@ -348,6 +348,8 @@ def evaluate(stock, bars, include_unclassified=False, *, staged_a=True, research
     width = 4 * statistics.pstdev(c[-20:]) / mid * 100
     old_mid = avg(c[-21:-1])
     old_width = 4 * statistics.pstdev(c[-21:-1]) / old_mid * 100
+    # Display-only one-session change; never use it to alter the ranking.
+    ret1 = (c[-1]/c[-2]-1)*100 if c[-2] > 0 else None
     ret20 = (c[-1]/c[-21]-1)*100
     dist = (c[-1]/ma20-1)*100
     volume_lots = v[-1]/1000
@@ -416,6 +418,7 @@ def evaluate(stock, bars, include_unclassified=False, *, staged_a=True, research
     return {
         "code": stock["code"], "name": stock["name"], "market": stock["market"],
         "group": group, "close": round(c[-1], 2), "ret20": round(ret20, 2),
+        "ret1": round(ret1, 2) if ret1 is not None else None,
         "ret5": round(ret5, 2), "volume_lots": round(volume_lots),
         "vol_ratio": round(vol_ratio, 2), "ma20": round(ma20, 2),
         "ma60": round(ma60, 2), "dist_ma20": round(dist, 2),
@@ -704,6 +707,17 @@ def self_test():
     stock = {"code": "2330", "name": "測試", "market": "上市", "date": bars[-1][0]}
     evaluated = evaluate(stock, bars)
     assert evaluated is not None and evaluated["group"] == "A", evaluated
+    assert evaluated["ret1"] == round((closes[-1]/closes[-2]-1)*100, 2)
+    assert evaluated["ret20"] == round((closes[-1]/closes[-21]-1)*100, 2)
+    # Reproduce the distinct one-session and 20-session changes of 2504.
+    sample_bars = [b[:] for b in bars]
+    sample_bars[-21][4] = 30.80
+    sample_bars[-2][4] = 32.10
+    sample_bars[-1][4] = 32.05
+    for bar in (sample_bars[-21], sample_bars[-2], sample_bars[-1]):
+        bar[2] = max(bar[2], bar[4]); bar[3] = min(bar[3], bar[4])
+    example = evaluate(stock, sample_bars, include_unclassified=True)
+    assert example["ret1"] == -0.16 and example["ret20"] == 4.06, example
     primary = rank_candidates([dict(evaluated)])
     assert bool(primary) == (not a_watch_exclusion(evaluated))
     assert rank_candidates([dict(evaluated)], mode="original")[0]["score"] >= 0
