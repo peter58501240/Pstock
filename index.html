@@ -133,7 +133,7 @@
 .ph-chart-dates{display:flex;justify-content:space-between;color:#aeb9c6;font-size:11px;gap:6px;margin-top:6px}
 .ph-chart-note{color:#aeb9c6;font-size:11px;line-height:1.55;margin-top:8px;min-height:17px}
 .ph-empty{display:grid;place-items:center;min-height:150px;color:#b0bdcb;font-size:13px;border:1px dashed #394654;border-radius:10px;text-align:center;padding:12px}
-.ph-private [data-private]{visibility:hidden}.ph-private [data-private]::after{content:"••••";visibility:visible;display:block}
+.ph-private [data-private]{position:relative;visibility:hidden}.ph-private [data-private]::after{content:"••••";visibility:visible;position:absolute;inset:0;white-space:nowrap;color:#dce5ef}
 .ph-private .ph-chart-content{visibility:hidden}
 .ph-private .ph-number{color:#dce5ef!important}
 .ph-private .ph-market{color:#f5f7fa!important}
@@ -166,7 +166,7 @@
       <div class="ph-data">
         <div class="ph-head"><span>總市值</span><button type="button" class="ph-eye" id="portfolioPrivacy" aria-label="隱藏總覽金額" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/><path id="portfolioEyeSlash" d="M3 3l18 18" style="display:none"/></svg></button></div>
         <div id="marketValue" class="ph-market" data-private>--</div>
-        <div class="ph-metric"><span>當日變動</span><span id="portfolioDaily" class="ph-number" data-private>--</span></div>
+        <div class="ph-metric"><span id="portfolioDailyLabel">當日變動</span><span id="portfolioDaily" class="ph-number" data-private>--</span></div>
         <div class="ph-metric"><span>未實現損益</span><span id="unrealized" class="ph-number" data-private>--</span></div>
         <div class="ph-metric"><span>已實現損益</span><span id="portfolioRealized" class="ph-number" data-private>--</span></div>
         <div class="ph-metric ph-total"><span>累積損益</span><span id="totalPnl" class="ph-number" data-private>--</span></div>
@@ -1246,14 +1246,15 @@ function portfolioDailyChange(rows,payload,day){
       base+=r.qty*Number(prev.close);current+=r.qty*Number(pricePayload.prices[r.code].close);
     }
   }
-  return base>0?{amount:Math.round(current-base),pct:100*(current-base)/base}:null;
+  return base>0?{amount:Math.round(current-base),pct:100*(current-base)/base,live:!!(during&&liveOk&&rows.every(r=>livePrices[r.code]&&Number.isFinite(r.prev)&&r.prev>0))}:null;
 }
 function renderPortfolioChart(){
   if(!portfolioHistory)return;
   const content=$("portfolioChartContent"),note=$("portfolioChartNote");
   const today=portfolioDay(),p=taipeiNowParts(),mins=Number(p.hour)*60+Number(p.minute);
   // Never plot an intraday Yahoo bar as a finished daily close.
-  const end=mins<13*60+30?new Date(Date.parse(today+"T12:00:00+08:00")-86400000).toISOString().slice(0,10):today;
+  const prior=new Date(Date.parse(today+"T12:00:00+08:00")-86400000).toISOString().slice(0,10);
+  const end=mins>=13*60+30&&pricePayload.market_date===today?today:prior;
   const {points,missing,reason}=portfolioHistorySeries(portfolioHistory,today,end);
   if(points.length<2){
     content.innerHTML='<div class="ph-empty">歷史收盤資料不足，暫無走勢</div>';
@@ -1290,19 +1291,20 @@ function bindPortfolioPrivacy(){
   });
 }
 function renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,totalReturn){
-  const usd=n=>"$"+nf.format(n);
+  const money=n=>"$"+nf.format(n);
   const pair=(n,p)=>sign(n)+" 元（"+pct(p)+"）";
   const assign=(id,value,n)=>{
     const el=$(id);el.textContent=value;el.classList.toggle("red",Number.isFinite(n)&&n>0);el.classList.toggle("green",Number.isFinite(n)&&n<0);
   };
-  $("marketValue").textContent=usd(marketValue);
-  $("cashValue").textContent=usd(CASH);
+  $("marketValue").textContent=money(marketValue);
+  $("cashValue").textContent=money(CASH);
   $("stockCost").textContent=nf.format(totalCost);
   assign("unrealized",pair(unrealized,totalCost?100*unrealized/totalCost:0),unrealized);
   assign("portfolioRealized",sign(REALIZED_TOTAL)+" 元",REALIZED_TOTAL);
   assign("totalPnl",sign(totalPnl)+" 元",totalPnl);
   assign("totalReturn",pct(totalReturn),totalReturn);
   const daily=portfolioDailyChange(rows,portfolioHistory,portfolioDay());
+  $("portfolioDailyLabel").textContent=daily&&!daily.live?"最近交易日變動":"當日變動";
   assign("portfolioDaily",daily?pair(daily.amount,daily.pct):"—",daily?.amount);
   const allLive=liveOk&&rows.every(r=>livePrices[r.code]);
   $("sourceNote").textContent=allLive&&liveUpdatedAt?"報價 "+liveUpdatedAt.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei",hour:"2-digit",minute:"2-digit"}):pricePayload.market_date?"收盤 "+pricePayload.market_date.slice(5).replace("-","/"):"備援價格";
