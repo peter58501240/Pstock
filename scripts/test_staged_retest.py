@@ -3,7 +3,7 @@ import unittest
 from datetime import date, timedelta
 
 from staged_retest import apply_staged_retest, bollinger_position, scan_retest
-from run_screener import evaluate, rank_candidates
+from run_screener import evaluate, rank_candidates, a_research_details, research_liquidity
 from trade_quality import quality_score
 
 
@@ -59,6 +59,23 @@ class RetestTest(unittest.TestCase):
         self.assertEqual(experiment["entry_type"], "量縮回踩止跌")
         self.assertEqual(normal["classic"], experiment["classic"])
 
+    def test_research_keeps_risk_veto_and_computes_ceiling(self):
+        q = {"quality_status": "avoid", "quality_state": "乖離過大，不追價",
+             "stop": 97, "resistance": 120, "structure_support": 100,
+             "retest_state": "pulling_back"}
+        stock = {"close": 110, "volume": 800000}
+        research = a_research_details(q, 110, 105, 102, 98, 101, 1, True, .8, stock, [])
+        self.assertFalse(research["research_excluded"])
+        self.assertEqual(q["quality_status"], "avoid")
+        self.assertEqual(research["entry_ceiling"], 104.66)
+        self.assertEqual(research["research_state"], "等待合理價位")
+        q["retest_state"] = "invalid"
+        self.assertTrue(a_research_details(q,110,105,102,98,101,1,True,.8,stock,[])["research_excluded"])
+        # Low daily volume can still qualify for research on a liquid 20-day history.
+        bars = [bar(i, 50, 51, 49, 50, 1_000_000) for i in range(20)]
+        bars[-1][5] = 200_000
+        self.assertTrue(research_liquidity({"close":50,"volume":200_000},bars))
+
     def test_guards_and_ordering(self):
         b, x, y, z = fixture()
         risky = {"entry_type":"回踩轉強","quality_status":"avoid","quality_state":"停損過遠"}
@@ -70,7 +87,7 @@ class RetestTest(unittest.TestCase):
         watch = {"code":"1101","group":"A","quality_status":"watch","_ret20":3}
         wait = {"code":"2454","group":"A","quality_status":"wait","_ret20":9}
         self.assertEqual([i["code"] for i in rank_candidates([high,watch,wait])],
-                         ["1101","2454"])
+                         ["1101","2454","2330"])
         sample = {"group":"A","quality_status":"watch","entry_type":"量縮回踩止跌",
                   "vol_ratio":1.4,"retest_state":"confirmed","retest_min_volume_ratio":.9}
         stronger = {**sample,"vol_ratio":.8,"retest_min_volume_ratio":.7}

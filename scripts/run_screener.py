@@ -19,7 +19,7 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from trade_quality import assess_quality, quality_score, run_self_test as quality_self_test
-from staged_retest import apply_staged_retest
+from staged_retest import apply_staged_retest, scan_retest
 from history_integrity import (
     recent_continuous_history, recent_reference_is_verified,
     refresh_prices, self_test as history_self_test
@@ -310,7 +310,26 @@ def ema(values, length):
     return out
 
 
-def evaluate(stock, bars, include_unclassified=False, *, staged_a=True):
+def legacy_liquidity(stock):
+    return (stock["close"] >= 10 and stock["volume"] >= 700_000
+            and stock["close"] * stock["volume"] >= 20_000_000)
+
+
+def research_prefilter(stock):
+    # A modest current-day tradability floor; the main liquidity test uses 20 sessions.
+    return (stock["close"] >= 10 and stock["volume"] >= 100_000
+            and stock["close"] * stock["volume"] >= 3_000_000)
+
+
+def research_liquidity(stock, bars):
+    if not research_prefilter(stock) or len(bars) < 20:
+        return False
+    recent = bars[-20:]
+    return (avg([float(b[5]) for b in recent]) >= 700_000 and
+            avg([float(b[4])*float(b[5]) for b in recent]) >= 20_000_000)
+
+
+def evaluate(stock, bars, include_unclassified=False, *, staged_a=True, research_a=True):
     """Compute only from complete, daily bars ending on today's official trade date."""
     if len(bars) < MIN_BARS or bars[-1][0] != stock["date"]:
         return None
@@ -353,6 +372,19 @@ def evaluate(stock, bars, include_unclassified=False, *, staged_a=True):
     elif c[-1] >= ma5*.99 and hist[-1] > hist[-2] and structure_good and ret5 > -3:
         group = "C"
         reasons = ["短線賣壓減弱", "MACD 柱狀體改善", "觀察是否突破"]
+    # Keep B/C and the standalone legacy strategy intact. Add A research
+    # candidates that are temporarily below MA10 or have negative MACD.
+    # An established upward trend must remain intact; do not buy falling knives.
+    if staged_a and research_a and group not in ("A", "B", "C"):
+        trend_intact = (ma20_up and ma20 >= ma60 and c[-1] >= ma20 * .97
+                        and ret20 > 0 and structure_good)
+        if trend_intact:
+            group = "A"
+            reasons = ["月線上揚且波段趨勢仍在", "正常整理或回踩觀察"]
+            if hist[-1] > 0:
+                reasons.append("MACD 動能為正")
+            if c[-1] >= ma10:
+                reasons.append("站上 MA10")
     if not group and not include_unclassified:
         return None
     # O = original-three-condition signal outside the ABC classification.
@@ -361,6 +393,12 @@ def evaluate(stock, bars, include_unclassified=False, *, staged_a=True):
     quality = assess_quality(bars, group, ma10, ma20, vol_ratio, break3)
     if staged_a:
         quality = apply_staged_retest(quality, bars, group)
+    if staged_a and group == "A":
+        # Separate setup discovery from execution. Retain a stock with
+        # poor current entry economics without turning it into a buy signal.
+        quality.update(a_research_details(quality, c[-1], ma10, ma20, ma60,
+                                          ma20_old, hist[-1], structure_good,
+                                          vol_ratio, stock, bars))
     momentum = "剛翻正" if hist[-1] > 0 and hist[-2] <= 0 else ("正值" if hist[-1] > 0 else "改善中")
     bb_expanding = width > old_width
     sigma = statistics.pstdev(c[-20:])
@@ -391,18 +429,76 @@ def evaluate(stock, bars, include_unclassified=False, *, staged_a=True):
     }
 
 
+def a_research_details(q, close, ma10, ma20, ma60, ma20_old, macd_hist,
+                       structure_good, vol_ratio, stock, bars):
+    stop, resistance = q.get("stop"), q.get("resistance")
+    support = q.get("structure_support")
+    stage = q.get("retest_state")
+    fresh_breakout = q.get("entry_type") == "突破確認"
+    # A failed breakout is excluded only when no new breakout exists.
+    broken = (stage == "invalid" and not fresh_breakout)
+    if not structure_good and close < ma20:
+        broken = True
+    ceiling = None
+    if stop is not None and 0 < stop < close and support is not None:
+        limits = [stop / .92, ma20 * 1.08, ma10 * 1.07]
+        if resistance is not None and resistance > stop:
+            limits.append((resistance + 2 * stop) / 3)
+        cap = math.floor(min(limits)*100)/100
+        # A price below the identified support is not a plausible entry.
+        if cap > stop and cap >= support:
+            ceiling = cap
+    liquid_today = legacy_liquidity(stock)
+    state = q.get("quality_status")
+    # Current-day thin trading cannot be labeled executable merely because
+    # the 20-day averages are healthy. Preserve it as research.
+    if state == "watch" and not liquid_today:
+        q.update(quality_status="wait", entry_quality="wait",
+                 quality_state="當日量縮，待成交活絡及確認")
+        state = "wait"
+    if state == "watch" and q.get("rr") is None:
+        q.update(quality_status="wait", entry_quality="wait",
+                 quality_state="創高或壓力不明，待確認風報比")
+        state = "wait"
+    if state == "watch" and stage == "already_confirmed" and not fresh_breakout:
+        q.update(quality_status="wait", entry_quality="wait",
+                 quality_state="回踩已確認過，等待新訊號")
+        state = "wait"
+    if state == "avoid" and not broken:
+        # Preserve the exact risk diagnosis and avoid status. Never override it.
+        label = "等待合理價位" if ceiling is not None and close > ceiling else "暫不進場，持續觀察"
+    elif state == "watch":
+        label = "優先關注，非買進指令"
+    else:
+        label = "等待回踩／止跌"
+    return {
+        "research_excluded": bool(broken),
+        "research_state": label,
+        "entry_ceiling": ceiling,
+        "entry_ceiling_note": ("僅風控價格上限，仍需止跌確認" if resistance is not None
+                               else "壓力未知，僅停損／乖離上限"),
+        "research_features": {
+            "ma20_up": ma20 > ma20_old, "above_ma60": close >= ma60,
+            "above_ma20": close >= ma20, "above_ma10": close >= ma10,
+            "macd_positive": macd_hist > 0, "structure_good": structure_good,
+            "support_distance": max(0, (close/support-1)*100) if support and support > 0 else None,
+            "liquid_today": liquid_today,
+        },
+    }
+
+
 def a_watch_exclusion(item):
-    return (item["quality_status"] == "avoid" or
-            (item.get("entry_type") != "突破確認" and
-             item.get("retest_state") in {"invalid", "already_confirmed"}))
+    # This is a research-list exclusion, not an execution risk veto.
+    return bool(item.get("research_excluded"))
 
 
-def rank_candidates(items, market_returns=None, mode="ABC"):
+def rank_candidates(items, market_returns=None, mode="ABC", legacy_returns=None):
     if not items:
         return []
     returns = sorted(market_returns if market_returns else [x["_ret20"] for x in items])
     for item in items:
-        pct_rank = sum(r <= item["_ret20"] for r in returns) / len(returns)
+        basis = legacy_returns if mode == "ABC" and item["group"] != "A" and legacy_returns else returns
+        pct_rank = sum(r <= item["_ret20"] for r in basis) / len(basis)
         item["score"] = quality_score(item, pct_rank, staged_a=mode == "ABC")
         item["rs_percentile"] = round(pct_rank * 100)
         item["state"] = item.get("quality_state", "觀察")
@@ -419,7 +515,9 @@ def rank_candidates(items, market_returns=None, mode="ABC"):
             def priority(x):
                 if x["quality_status"] == "watch":
                     return 0
-                return {"pulling_back": 1, "awaiting_retest": 2}.get(x.get("retest_state"), 3)
+                if x["quality_status"] == "wait":
+                    return 1
+                return 2
             candidates = sorted((x for x in candidates
                                  if not a_watch_exclusion(x)),
                                 key=lambda x: (priority(x), -x["score"], x["code"]))
@@ -431,7 +529,7 @@ def rank_candidates(items, market_returns=None, mode="ABC"):
 
 def run():
     now = datetime.now(TZ)
-    report = {"schema": 1, "a_strategy": "staged_retest_v1",
+    report = {"schema": 1, "a_strategy": "research_first_v2",
               "updated_at": now.isoformat(timespec="seconds"),
               "market_date": None, "market_dates": {}, "status": "unavailable",
               "universe": 0, "eligible": 0, "history_ready": 0,
@@ -452,10 +550,12 @@ def run():
         if len(dates) != 2 or any(x != trade_day for x in dates.values()):
             report["warnings"].append("上市、上櫃資料日期不同；只計算最新交易日市場")
         stocks = [s for s in snapshots.values() if s["date"] == trade_day]
-        # Daily volume and turnover are *eligibility* only, not entry signals.
-        eligible = [s for s in stocks if s["close"] >= 10 and
-                    s["volume"] >= 700_000 and s["close"]*s["volume"] >= 20_000_000]
+        # Broader A research pool. Exact original B/C and independent strategy
+        # still require the original daily liquidity threshold.
+        eligible = [s for s in stocks if research_prefilter(s)]
         report["eligible"] = len(eligible)
+        report["legacy_eligible"] = sum(legacy_liquidity(s) for s in stocks)
+        report["research_liquid"] = 0
         # An independent exchange calendar is mandatory. Neither length-only
         # tests nor two distant snapshot dates can prove a continuous series.
         calendar, sources, calendar_warnings = fetch_reference_calendar(trade_day)
@@ -489,7 +589,9 @@ def run():
                 report["warnings"].append(f"{code} 下載異常：{why}")
 
         items = []
+        originals = []
         market_returns = []
+        legacy_returns = []
         for stock in eligible:
             code = stock["code"]
             bars = history.get(code, [])
@@ -522,25 +624,36 @@ def run():
             # Only the calendar-verified, uninterrupted series enters MA,
             # MACD, Bollinger, ATR and relative-strength calculations.
             report["history_ready"] += 1
-            if float(continuous[-21][4]) > 0:
-                market_returns.append(
-                    (float(continuous[-1][4])/float(continuous[-21][4])-1)*100)
+            legacy_ok = legacy_liquidity(stock)
+            research_ok = research_liquidity(stock, continuous)
+            if not (legacy_ok or research_ok):
+                continue
+            report["research_liquid"] += 1
+            ret = (float(continuous[-1][4])/float(continuous[-21][4])-1)*100
+            market_returns.append(ret)
+            if legacy_ok:
+                legacy_returns.append(ret)
+                original = evaluate(stock, continuous, include_unclassified=True, staged_a=False)
+                if original and original["classic_all_match"]:
+                    originals.append(dict(original))
             evaluated = evaluate(stock, continuous, include_unclassified=True)
-            if evaluated:
-                if evaluated["classic_all_match"] and evaluated["group"] == "A":
-                    evaluated["_original_a"] = evaluate(stock, continuous, staged_a=False)
+            if evaluated and (evaluated["group"] == "A" or legacy_ok):
                 items.append(evaluated)
         cache_write(history, next_cursor)
-        report["scanned"] = report["history_ready"]
-        # Calculate the original three-indicator strategy across *every* 
-        # scanned stock, not only those classified A, B or C.
-        originals = [dict(x.get("_original_a", x)) for x in items if x["classic_all_match"]]
-        for x in items:
-            x.pop("_original_a", None)
+        report["scanned"] = report["research_liquid"]
         report["classic_total"] = len(originals)
-        report["classic_candidates"] = rank_candidates(originals, market_returns, mode="original")
+        report["classic_candidates"] = rank_candidates(originals, legacy_returns, mode="original")
         abc = [x for x in items if x["group"] in "ABC"]
-        report["candidates"] = rank_candidates(abc, market_returns)
+        report["candidates"] = rank_candidates(abc, market_returns, legacy_returns=legacy_returns)
+        a_pool = [x for x in abc if x["group"] == "A"]
+        report["a_summary"] = {
+            "trend_pool": len(a_pool),
+            "research_pool": sum(not a_watch_exclusion(x) for x in a_pool),
+            "watch": sum(not a_watch_exclusion(x) and x["quality_status"] == "watch" for x in a_pool),
+            "wait": sum(not a_watch_exclusion(x) and x["quality_status"] == "wait" for x in a_pool),
+            "avoid": sum(not a_watch_exclusion(x) and x["quality_status"] == "avoid" for x in a_pool),
+            "listed": sum(x["group"] == "A" for x in report["candidates"]),
+        }
         report["a_exclusions"] = [
             {k: x.get(k) for k in ("code", "name", "entry_type", "quality_state")}
             for x in sorted(abc, key=lambda x: (-x["score"], x["code"]))
@@ -562,7 +675,7 @@ def run():
             and report["history_ready"] == report["eligible"] and not report["errors"]
             else "partial")
         print(f"Snapshot {dates}; ready {report['history_ready']}/{report['eligible']}; "
-              f"candidates {len(report['candidates'])}; status {report['status']}", flush=True)
+              f"candidates {len(report['candidates'])}; status {report['status']}; A summary {report['a_summary']}", flush=True)
     except Exception as exc:
         report["errors"].append(str(exc))
         print(f"ERROR: {exc}", flush=True)

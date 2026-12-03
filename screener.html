@@ -52,7 +52,7 @@ td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right
   <div><a class="link" href="index.html">← Pstock 投資儀表板</a><h1>每日智慧選股</h1>
   <p class="sub">上市＋上櫃普通股｜強勢續強／止跌轉強／潛力觀察｜收盤訊號、隔日研究</p>
   <p class="sub">當日收盤資料：證交所／櫃買中心｜歷史 K 線：Yahoo Finance，當日以官方行情校正</p>
-  <p class="sub">品質分數是研究順序，不是勝率；參考進場價是當日收盤，不代表隔日可以成交。</p></div>
+  <p class="sub">品質分數是研究順序，不是勝率；A 類保留等待回踩的股票，現價風控不合格仍不可視為買點。</p></div>
   <button class="chip" id="refresh">重新讀取資料</button>
 </header>
 <div class="statgrid">
@@ -60,7 +60,7 @@ td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right
   <div class="stat"><div class="cap">普通股母體</div><strong id="universe">—</strong><small>排除 ETF、TDR、金融</small></div>
   <div class="stat"><div class="cap">有效完成掃描</div><strong id="covered">—</strong><small id="coverage">需有 ≥70 個連續且已驗證的市場交易日</small></div>
   <div class="stat"><div class="cap">候選總數</div><strong id="count">—</strong><small>A／B／C 研究名單</small></div>
-  <div class="stat"><div class="cap">原三條件完整符合</div><strong id="classicCount">—</strong><small>獨立全市場掃描；同一量價初篩母體</small></div>
+  <div class="stat"><div class="cap">原三條件完整符合</div><strong id="classicCount">—</strong><small>獨立掃描；沿用原本當日量價初篩</small></div>
 </div>
 <div id="messages" role="status" aria-live="polite"><div class="notice">資料讀取中…</div></div>
 <div class="toolbar">
@@ -73,7 +73,7 @@ td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right
   <input id="query" aria-label="搜尋股票" placeholder="搜尋代號／名稱">
   <select id="readiness" aria-label="品質狀態"><option value="all">全部狀態</option>
     <option value="watch">隔日關注</option><option value="wait">等待確認</option>
-    <option value="avoid">暫不追價</option></select>
+    <option value="avoid">暫不進場／不追價</option></select>
   <select id="sort" aria-label="排序"><option value="score">預設排序</option>
     <option value="rs_percentile">依相對強弱</option><option value="ret20">依 20 日漲幅</option><option value="rr">依已知盈虧比</option><option value="stop_pct">依停損距離（小至大）</option></select>
 </div>
@@ -87,7 +87,7 @@ td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right
 </details>
 <h2>三個觀察池代表什麼？</h2>
 <div class="rules">
-  <div class="rule"><strong>A｜強勢續強</strong><div>股價位於上揚月線之上，MACD 動能為正。先找突破，再看縮量回踩能否守住；止跌確認優先列為隔日關注。布林位階只供觀察。</div></div>
+  <div class="rule"><strong>A｜強勢續強</strong><div>先找趨勢完整的強勢股，追蹤近 20 日突破與回踩。MACD 暫轉負或量縮不一定淘汰；現價風險不合格仍可列研究名單。布林位階只供觀察。</div></div>
   <div class="rule"><strong>B｜止跌轉強</strong><div>率先站回 MA5／MA10，MACD 柱狀體持續改善，低點結構開始修復。</div></div>
   <div class="rule"><strong>C｜潛力觀察</strong><div>動能與價格開始穩定，但尚未形成確認買點；不可當成買進訊號。</div></div>
 </div>
@@ -120,6 +120,16 @@ function paint(){
   if((p.calendar_sources||[]).length){
     box.append(notice("交易日曆交叉驗證："+(p.calendar_sources||[]).join("、")+"｜最新行情以證交所與櫃買中心為準。"));
   }
+  if(p.a_summary){
+    const a=p.a_summary;
+    box.append(notice("A 類：趨勢池 "+a.trend_pool+" 檔｜可研究 "+a.research_pool+
+      " 檔｜優先關注 "+a.watch+"、等待確認 "+a.wait+"、暫不進場 "+a.avoid+
+      "｜顯示前 "+a.listed+" 檔。"));
+  }
+  if(p.research_liquid!==undefined){
+    box.append(notice("A 類量價初篩採當日基本流動性＋近20日均量／均成交金額，或原當日量價門檻。符合研究流動性 "+
+      p.research_liquid+" 檔；原當日量價門檻 "+p.legacy_eligible+" 檔。"));
+  }
   const refresh=p.history_refresh||{};
   if(refresh.attempted!==undefined){
     box.append(notice("歷史日 K 本次重抓 "+refresh.attempted+" 檔，成功 "+refresh.success+" 檔；"
@@ -149,14 +159,14 @@ function paint(){
     Number(b[key]??-999)-Number(a[key]??-999));
   const exclusions=(p.a_exclusions||[]).filter(x=>!q||String(x.code).includes(q)||String(x.name).includes(q));
   $("excludedA").hidden=!(group==="A"||group==="ALL")||!exclusions.length;
-  txt("excludedSummary","A 類未列入隔日名單（"+exclusions.length+" 檔）");
+  txt("excludedSummary","A 類結構失敗／不列入研究池（"+exclusions.length+" 檔）");
   $("excludedRows").innerHTML=exclusions.map(x=>"<li>"+esc(x.code+" "+x.name+"："+
     (x.quality_state||x.entry_type||"不列入"))+"</li>").join("");
   const tbody=$("rows");tbody.innerHTML="";
   $("empty").hidden=filtered.length!==0;
   $("empty").textContent=group==="ORIGINAL"
     ?"目前沒有完整符合原三條件的個股，或符合目前的品質篩選條件者。"
-    :"此類別目前沒有符合品質篩選條件的候選股票。";
+    :"此類別目前沒有符合研究條件的股票，或沒有符合所選進場狀態的股票。";
   for(const x of filtered){
     const tr=document.createElement("tr");
     const pctCls=Number(x.ret20)>=0?"pos":"neg";
@@ -166,6 +176,10 @@ function paint(){
     const rrText=x.rr===null||x.rr===undefined?"未能估算":fmt(x.rr,2)+" R";
     const pressureText=x.resistance===null||x.resistance===undefined?"無確認壓力":fmt(x.resistance);
     const stageLabel=x.group==="O"?"原策略":x.group;
+    const researchInfo=group!=="ORIGINAL"&&x.group==="A"&&x.research_state
+      ?'<div class="quality">'+esc(x.research_state)+'</div>'+
+       (x.entry_ceiling==null?'<div class="detail">暫無符合已知風控的參考價</div>':
+        '<div class="detail">風控參考上限 '+fmt(x.entry_ceiling)+' 元（'+esc(x.entry_ceiling_note)+'）</div>'):"";
     const showRetest=group!=="ORIGINAL"&&x.group==="A"&&x.breakout_date&&x.entry_type!=="突破確認";
     const position=x.retest_low_position;
     const retestInfo=showRetest?'<div class="detail">突破 '+esc(x.breakout_date)+' · '+fmt(x.breakout_level)+'</div>'+
@@ -179,7 +193,7 @@ function paint(){
       '<td data-label="型態／乖離"><div class="quality">'+esc(x.entry_type||"未分類")+'</div><div class="detail">距 MA20 '+(x.dist_ma20>0?"+":"")+fmt(x.dist_ma20)+'%</div><div class="detail">ATR14 '+fmt(x.atr14,2)+'</div>'+retestInfo+'</td>'+
       '<td data-label="結構失敗線"><b>'+stopText+'</b><div class="detail">參考風險 '+riskText+'</div><div class="detail">'+esc(x.stop_source||"—")+'</div></td>'+
       '<td data-label="品質判斷"><div class="state '+stateCls+'">'+esc(x.quality_state||x.state||"觀察")+'</div>'+
-      '<div class="detail">已知上方壓力 '+pressureText+'／盈虧比 '+rrText+'</div>'+
+      researchInfo+'<div class="detail">已知上方壓力 '+pressureText+'／盈虧比 '+rrText+'</div>'+
       '<div class="reason">'+esc((x.reasons||[]).join("、"))+'</div>'+
       '<div class="reason">原策略：MACD翻正'+(x.classic?.macd_flip?"✓":"×")+
       ' · 布林開口'+(x.classic?.bb_true_open?"✓":"×")+

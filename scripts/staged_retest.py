@@ -3,7 +3,7 @@ import statistics
 
 from trade_quality import atr14, avg
 
-LOOKBACK = 10
+LOOKBACK = 20
 
 
 def volume_ratio(bars, i):
