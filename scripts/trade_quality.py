@@ -151,12 +151,16 @@ def assess_quality(bars, group, ma10, ma20, vol_ratio, break3):
     }
 
 
-def quality_score(item, percentile):
+def quality_score(item, percentile, staged_a=False):
     """100-point order-of-review score, not a win-probability or entry order."""
     group = item.get("group")
     relative = 25 * min(1.0, max(0.0, percentile))
     structure = {"A": 25, "B": 20, "C": 12, "O": 15}.get(group, 10)
     volume = min(10, max(0, (float(item.get("vol_ratio", 0))-0.7)*12))
+    if staged_a and group == "A" and item.get("entry_type") != "突破確認":
+        pullback_volume = item.get("retest_min_volume_ratio")
+        volume = (min(10, max(0, (1 - pullback_volume) * 20))
+                  if item.get("retest_state") == "confirmed" and pullback_volume is not None else 0)
     setup = {"突破確認": 19, "量縮回踩止跌": 20,
              "回踩轉強": 17, "止跌轉強": 15}.get(item.get("entry_type"), 5)
     setup = max(0, setup - max(0, item.get("dist_ma20", 0)-3)*2)

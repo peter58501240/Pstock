@@ -19,6 +19,7 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from trade_quality import assess_quality, quality_score, run_self_test as quality_self_test
+from staged_retest import apply_staged_retest
 from history_integrity import (
     recent_continuous_history, recent_reference_is_verified,
     refresh_prices, self_test as history_self_test
@@ -309,7 +310,7 @@ def ema(values, length):
     return out
 
 
-def evaluate(stock, bars, include_unclassified=False):
+def evaluate(stock, bars, include_unclassified=False, *, staged_a=True):
     """Compute only from complete, daily bars ending on today's official trade date."""
     if len(bars) < MIN_BARS or bars[-1][0] != stock["date"]:
         return None
@@ -358,6 +359,8 @@ def evaluate(stock, bars, include_unclassified=False):
     if not group:
         group = "O"
     quality = assess_quality(bars, group, ma10, ma20, vol_ratio, break3)
+    if staged_a:
+        quality = apply_staged_retest(quality, bars, group)
     momentum = "剛翻正" if hist[-1] > 0 and hist[-2] <= 0 else ("正值" if hist[-1] > 0 else "改善中")
     bb_expanding = width > old_width
     sigma = statistics.pstdev(c[-20:])
@@ -388,13 +391,19 @@ def evaluate(stock, bars, include_unclassified=False):
     }
 
 
+def a_watch_exclusion(item):
+    return (item["quality_status"] == "avoid" or
+            (item.get("entry_type") != "突破確認" and
+             item.get("retest_state") in {"invalid", "already_confirmed"}))
+
+
 def rank_candidates(items, market_returns=None, mode="ABC"):
     if not items:
         return []
     returns = sorted(market_returns if market_returns else [x["_ret20"] for x in items])
     for item in items:
         pct_rank = sum(r <= item["_ret20"] for r in returns) / len(returns)
-        item["score"] = quality_score(item, pct_rank)
+        item["score"] = quality_score(item, pct_rank, staged_a=mode == "ABC")
         item["rs_percentile"] = round(pct_rank * 100)
         item["state"] = item.get("quality_state", "觀察")
         for k in ("_ret20", "_hist_rise", "_ma20_up"):
@@ -405,13 +414,25 @@ def rank_candidates(items, market_returns=None, mode="ABC"):
     # Keep separate A/B/C slots; a very high trend score cannot hide early turns.
     result = []
     for group in "ABC":
-        result.extend([x for x in items if x["group"] == group][:5])
-    return sorted(result, key=lambda x: (-x["score"], x["code"]))
+        candidates = [x for x in items if x["group"] == group]
+        if group == "A":
+            def priority(x):
+                if x["quality_status"] == "watch":
+                    return 0
+                return {"pulling_back": 1, "awaiting_retest": 2}.get(x.get("retest_state"), 3)
+            candidates = sorted((x for x in candidates
+                                 if not a_watch_exclusion(x)),
+                                key=lambda x: (priority(x), -x["score"], x["code"]))
+        result.extend(candidates[:5])
+    ordered_a = iter(x for x in result if x["group"] == "A")
+    score_order = sorted(result, key=lambda x: (-x["score"], x["code"]))
+    return [next(ordered_a) if x["group"] == "A" else x for x in score_order]
 
 
 def run():
     now = datetime.now(TZ)
-    report = {"schema": 1, "updated_at": now.isoformat(timespec="seconds"),
+    report = {"schema": 1, "a_strategy": "staged_retest_v1",
+              "updated_at": now.isoformat(timespec="seconds"),
               "market_date": None, "market_dates": {}, "status": "unavailable",
               "universe": 0, "eligible": 0, "history_ready": 0,
               "scanned": 0, "candidates": [], "classic_candidates": [],
@@ -506,16 +527,25 @@ def run():
                     (float(continuous[-1][4])/float(continuous[-21][4])-1)*100)
             evaluated = evaluate(stock, continuous, include_unclassified=True)
             if evaluated:
+                if evaluated["classic_all_match"] and evaluated["group"] == "A":
+                    evaluated["_original_a"] = evaluate(stock, continuous, staged_a=False)
                 items.append(evaluated)
         cache_write(history, next_cursor)
         report["scanned"] = report["history_ready"]
         # Calculate the original three-indicator strategy across *every* 
         # scanned stock, not only those classified A, B or C.
-        originals = [dict(x) for x in items if x["classic_all_match"]]
+        originals = [dict(x.get("_original_a", x)) for x in items if x["classic_all_match"]]
+        for x in items:
+            x.pop("_original_a", None)
         report["classic_total"] = len(originals)
         report["classic_candidates"] = rank_candidates(originals, market_returns, mode="original")
-        report["candidates"] = rank_candidates(
-            [x for x in items if x["group"] in "ABC"], market_returns)
+        abc = [x for x in items if x["group"] in "ABC"]
+        report["candidates"] = rank_candidates(abc, market_returns)
+        report["a_exclusions"] = [
+            {k: x.get(k) for k in ("code", "name", "entry_type", "quality_state")}
+            for x in sorted(abc, key=lambda x: (-x["score"], x["code"]))
+            if x["group"] == "A" and a_watch_exclusion(x)
+        ]
         fresh = len(dates) == 2 and all(x == trade_day for x in dates.values())
         coverage = report["history_ready"]/max(1, report["eligible"])
         if coverage < 1:
@@ -559,7 +589,9 @@ def self_test():
     stock = {"code": "2330", "name": "測試", "market": "上市", "date": bars[-1][0]}
     evaluated = evaluate(stock, bars)
     assert evaluated is not None and evaluated["group"] == "A", evaluated
-    assert rank_candidates([evaluated])[0]["score"] >= 0
+    primary = rank_candidates([dict(evaluated)])
+    assert bool(primary) == (not a_watch_exclusion(evaluated))
+    assert rank_candidates([dict(evaluated)], mode="original")[0]["score"] >= 0
     # A stock below the liquidity threshold still records today's official
     # market bar if it has already been cached.
     old = bars[:-1]

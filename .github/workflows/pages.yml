@@ -55,11 +55,12 @@ jobs:
           python-version: "3.12"
       - name: Check syntax and stock-scanner logic
         run: |
-          python -m py_compile scripts/run_screener.py scripts/history_integrity.py scripts/trade_quality.py scripts/update_prices.py scripts/update_history.py
+          python -m py_compile scripts/run_screener.py scripts/history_integrity.py scripts/trade_quality.py scripts/staged_retest.py scripts/update_prices.py scripts/update_history.py
           python scripts/refresh_gate.py self-test
           python scripts/history_integrity.py
           python scripts/trade_quality.py
           python scripts/run_screener.py --self-test
+          python -m unittest discover -s scripts -p test_staged_retest.py
           python -c 'import re,pathlib; [pathlib.Path("/tmp/"+p.stem+".js").write_text(re.findall(r"<script[^>]*>(.*?)</script>",p.read_text(encoding="utf-8"),re.S)[-1],encoding="utf-8") for p in [pathlib.Path("index.html"),pathlib.Path("screener.html")]]'
           node --check /tmp/index.js
           node --check /tmp/screener.js
@@ -157,3 +158,27 @@ jobs:
         run: |
           echo "::error::GitHub Pages deployment failed twice; uploaded artifact was not published."
           exit 1
+
+  # One-time, lease-protected removal of the superseded experiment after publish.
+  cleanup-staged-retest:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[cleanup-staged-retest]')
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete only the verified experiment branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=refs/heads/research/staged-retest
+          expected=1cc7d0c8897343b137894663a70dd01ddd933ca6
+          observed=$(git ls-remote origin "$ref")
+          if [ -z "$observed" ]; then
+            echo "Experiment branch is already absent."
+            exit 0
+          fi
+          test "${observed%%[[:space:]]*}" = "$expected"
+          git push --force-with-lease="$ref:$expected" origin ":$ref"
+          test -z "$(git ls-remote origin "$ref")"

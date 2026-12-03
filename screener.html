@@ -74,16 +74,20 @@ td:nth-child(8){grid-column:1 / 4}td:nth-child(9){grid-column:4;text-align:right
   <select id="readiness" aria-label="品質狀態"><option value="all">全部狀態</option>
     <option value="watch">隔日關注</option><option value="wait">等待確認</option>
     <option value="avoid">暫不追價</option></select>
-  <select id="sort" aria-label="排序"><option value="score">依總分排序</option>
+  <select id="sort" aria-label="排序"><option value="score">預設排序</option>
     <option value="rs_percentile">依相對強弱</option><option value="ret20">依 20 日漲幅</option><option value="rr">依已知盈虧比</option><option value="stop_pct">依停損距離（小至大）</option></select>
 </div>
 <div class="panel"><table>
 <thead><tr><th>股票</th><th>階段</th><th>品質分數</th><th>收盤／20 日</th><th>相對強弱</th><th>型態／乖離</th><th>結構失敗線</th><th style="text-align:left">壓力／盈虧比／品質判斷</th><th>圖表</th></tr></thead>
 <tbody id="rows"><tr><td colspan="9">載入中…</td></tr></tbody>
 </table><div id="empty" class="empty" hidden>此類別目前沒有候選股票。</div></div>
+<details id="excludedA" class="notice" hidden>
+  <summary id="excludedSummary"></summary>
+  <ul id="excludedRows" class="detail"></ul>
+</details>
 <h2>三個觀察池代表什麼？</h2>
 <div class="rules">
-  <div class="rule"><strong>A｜強勢續強</strong><div>股價位於上揚 MA20 之上，MACD 動能為正，尋找仍有趨勢的個股。A 類不保證符合原始三條件。</div></div>
+  <div class="rule"><strong>A｜強勢續強</strong><div>股價位於上揚月線之上，MACD 動能為正。先找突破，再看縮量回踩能否守住；止跌確認優先列為隔日關注。布林位階只供觀察。</div></div>
   <div class="rule"><strong>B｜止跌轉強</strong><div>率先站回 MA5／MA10，MACD 柱狀體持續改善，低點結構開始修復。</div></div>
   <div class="rule"><strong>C｜潛力觀察</strong><div>動能與價格開始穩定，但尚未形成確認買點；不可當成買進訊號。</div></div>
 </div>
@@ -140,8 +144,14 @@ function paint(){
   let filtered=pool.filter(x=>(group==="ALL"||group==="ORIGINAL"||x.group===group)
     &&(qualityFilter==="all"||x.quality_status===qualityFilter)
     &&(!q||String(x.code).includes(q)||String(x.name).includes(q)));
-  filtered.sort((a,b)=>key==="stop_pct"?(Number(a.stop_pct??999)-Number(b.stop_pct??999)):
+  // Preserve the server's staged A priority and existing score order.
+  if(key!=="score")filtered.sort((a,b)=>key==="stop_pct"?(Number(a.stop_pct??999)-Number(b.stop_pct??999)):
     Number(b[key]??-999)-Number(a[key]??-999));
+  const exclusions=(p.a_exclusions||[]).filter(x=>!q||String(x.code).includes(q)||String(x.name).includes(q));
+  $("excludedA").hidden=!(group==="A"||group==="ALL")||!exclusions.length;
+  txt("excludedSummary","A 類未列入隔日名單（"+exclusions.length+" 檔）");
+  $("excludedRows").innerHTML=exclusions.map(x=>"<li>"+esc(x.code+" "+x.name+"："+
+    (x.quality_state||x.entry_type||"不列入"))+"</li>").join("");
   const tbody=$("rows");tbody.innerHTML="";
   $("empty").hidden=filtered.length!==0;
   $("empty").textContent=group==="ORIGINAL"
@@ -156,13 +166,17 @@ function paint(){
     const rrText=x.rr===null||x.rr===undefined?"未能估算":fmt(x.rr,2)+" R";
     const pressureText=x.resistance===null||x.resistance===undefined?"無確認壓力":fmt(x.resistance);
     const stageLabel=x.group==="O"?"原策略":x.group;
+    const showRetest=group!=="ORIGINAL"&&x.group==="A"&&x.breakout_date&&x.entry_type!=="突破確認";
+    const position=x.retest_low_position;
+    const retestInfo=showRetest?'<div class="detail">突破 '+esc(x.breakout_date)+' · '+fmt(x.breakout_level)+'</div>'+
+      (position==null?"":'<div class="detail">回踩最低布林位階 '+(position>0?"+":"")+fmt(position,1)+'</div>'):"";
     tr.innerHTML=
       '<td data-label="股票"><div class="ticker">'+esc(x.name)+' <small>'+esc(x.code)+' · '+esc(x.market)+'</small></div></td>'+
       '<td data-label="階段"><span class="group '+esc(x.group)+'">'+esc(stageLabel)+'</span></td>'+
       '<td data-label="綜合分數"><span class="score">'+esc(x.score)+'</span><div class="detail">原三條件 '+(x.classic_match_count??"—")+'/3</div></td>'+
       '<td data-label="收盤／20 日"><span class="metric">'+fmt(x.close)+'</span><br><span class="'+pctCls+'">'+(x.ret20>0?"+":"")+fmt(x.ret20)+'%</span></td>'+
       '<td data-label="相對強弱">前 '+Math.max(1,100-Number(x.rs_percentile||0))+'%</td>'+
-      '<td data-label="型態／乖離"><div class="quality">'+esc(x.entry_type||"未分類")+'</div><div class="detail">距 MA20 '+(x.dist_ma20>0?"+":"")+fmt(x.dist_ma20)+'%</div><div class="detail">ATR14 '+fmt(x.atr14,2)+'</div></td>'+
+      '<td data-label="型態／乖離"><div class="quality">'+esc(x.entry_type||"未分類")+'</div><div class="detail">距 MA20 '+(x.dist_ma20>0?"+":"")+fmt(x.dist_ma20)+'%</div><div class="detail">ATR14 '+fmt(x.atr14,2)+'</div>'+retestInfo+'</td>'+
       '<td data-label="結構失敗線"><b>'+stopText+'</b><div class="detail">參考風險 '+riskText+'</div><div class="detail">'+esc(x.stop_source||"—")+'</div></td>'+
       '<td data-label="品質判斷"><div class="state '+stateCls+'">'+esc(x.quality_state||x.state||"觀察")+'</div>'+
       '<div class="detail">已知上方壓力 '+pressureText+'／盈虧比 '+rrText+'</div>'+

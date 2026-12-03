@@ -1,0 +1,81 @@
+"""Regression tests for the production A-class staging and ranking."""
+import unittest
+from datetime import date, timedelta
+
+from staged_retest import apply_staged_retest, bollinger_position, scan_retest
+from run_screener import evaluate, rank_candidates
+from trade_quality import quality_score
+
+
+def bar(i, opened, high, low, close, volume=1_000_000):
+    return [(date(2026,1,1)+timedelta(days=i)).isoformat(),
+            opened, high, low, close, volume]
+
+
+def fixture():
+    history = [bar(i, 100, 101, 99, 100) for i in range(70)]
+    breakout = bar(70, 101, 104, 100, 103, 1_200_000)
+    touch = bar(71, 102, 102.5, 100.8, 101, 800_000)
+    confirmation = bar(72, 101.5, 103.5, 101.3, 103, 1_200_000)
+    return history, breakout, touch, confirmation
+
+
+class RetestTest(unittest.TestCase):
+    def test_multiday_and_single_confirmation(self):
+        history, breach, touch, confirm = fixture()
+        self.assertEqual(scan_retest(history + [breach, touch])["retest_state"], "pulling_back")
+        bars = history + [breach, touch, confirm]
+        result = scan_retest(bars)
+        self.assertEqual(result["retest_state"], "confirmed")
+        self.assertEqual(result["breakout_level"], 101)
+        self.assertEqual(result["breakout_date"], breach[0])
+        self.assertLess(result["retest_min_volume_ratio"], 1)
+        self.assertTrue(result["retest_at_or_below_5"])
+        self.assertGreater(result["retest_close_position"], 5)
+        late = bar(73, 103, 103.9, 102.9, 103.2)
+        self.assertEqual(scan_retest(bars + [late])["retest_state"], "already_confirmed")
+        self.assertEqual(scan_retest(bars)["retest_state"], "confirmed")
+
+    def test_failure_and_hold(self):
+        history, breach, touch, confirm = fixture()
+        drop = bar(71, 102, 102, 98, 98.5, 800_000)
+        self.assertEqual(scan_retest(history+[breach, drop, confirm])["retest_state"], "invalid")
+        deep_wick = bar(71, 101, 103.5, 98, 103, 800_000)
+        self.assertEqual(scan_retest(history+[breach, deep_wick])["retest_state"], "invalid")
+        no_touch = bar(71, 103, 103.9, 102.5, 103, 800_000)
+        self.assertEqual(scan_retest(history+[breach, no_touch])["retest_state"], "awaiting_retest")
+        self.assertIsNone(bollinger_position(history, 69, 100))
+
+    def test_screener_defaults_to_staged_a_but_preserves_original(self):
+        base, *sequence = fixture()
+        bars = base + sequence
+        stock = dict(code="2330", market="上市", name="TEST", date=bars[-1][0])
+        normal = evaluate(stock, bars, staged_a=False)
+        experiment = evaluate(stock, bars)
+        self.assertEqual(normal["group"], "A")
+        self.assertEqual(normal["entry_type"], "回踩轉強")
+        self.assertNotIn("retest_state", normal)
+        self.assertEqual(experiment["retest_state"], "confirmed")
+        self.assertEqual(experiment["entry_type"], "量縮回踩止跌")
+        self.assertEqual(normal["classic"], experiment["classic"])
+
+    def test_guards_and_ordering(self):
+        b, x, y, z = fixture()
+        risky = {"entry_type":"回踩轉強","quality_status":"avoid","quality_state":"停損過遠"}
+        self.assertEqual(apply_staged_retest(risky, b+[x,y,z], "B"), risky)
+        prospect = apply_staged_retest(risky, b+[x,y,z], "A")
+        self.assertEqual(prospect["quality_status"], "avoid")
+        self.assertEqual(prospect["quality_state"], "停損過遠")
+        high = {"code":"2330","group":"A","quality_status":"avoid","_ret20":100}
+        watch = {"code":"1101","group":"A","quality_status":"watch","_ret20":3}
+        wait = {"code":"2454","group":"A","quality_status":"wait","_ret20":9}
+        self.assertEqual([i["code"] for i in rank_candidates([high,watch,wait])],
+                         ["1101","2454"])
+        sample = {"group":"A","quality_status":"watch","entry_type":"量縮回踩止跌",
+                  "vol_ratio":1.4,"retest_state":"confirmed","retest_min_volume_ratio":.9}
+        stronger = {**sample,"vol_ratio":.8,"retest_min_volume_ratio":.7}
+        self.assertGreater(quality_score(stronger,.5,staged_a=True),
+                           quality_score(sample,.5,staged_a=True))
+
+if __name__ == "__main__":
+    unittest.main()
