@@ -158,27 +158,3 @@ jobs:
         run: |
           echo "::error::GitHub Pages deployment failed twice; uploaded artifact was not published."
           exit 1
-
-  # One-time, lease-protected removal of the superseded experiment after publish.
-  cleanup-staged-retest:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[cleanup-staged-retest]')
-    needs: deploy
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Delete only the verified experiment branch
-        shell: bash
-        run: |
-          set -euo pipefail
-          ref=refs/heads/research/staged-retest
-          expected=1cc7d0c8897343b137894663a70dd01ddd933ca6
-          observed=$(git ls-remote origin "$ref")
-          if [ -z "$observed" ]; then
-            echo "Experiment branch is already absent."
-            exit 0
-          fi
-          test "${observed%%[[:space:]]*}" = "$expected"
-          git push --force-with-lease="$ref:$expected" origin ":$ref"
-          test -z "$(git ls-remote origin "$ref")"
