@@ -9,6 +9,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import gzip
+from html.parser import HTMLParser
 import json
 import math
 import os
@@ -160,9 +161,101 @@ def fetch_twse_recent(include_etf=False, asof=None):
     return {}
 
 
+class TpexDailyTable(HTMLParser):
+    """Read the named OHLCV columns and the response's own market date."""
+    def __init__(self):
+        super().__init__()
+        self.parts, self.rows, self.row = [], [], None
+        self.cell = None
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.row = []
+        elif tag in ("td", "th") and self.row is not None:
+            self.cell = []
+    def handle_data(self, text):
+        self.parts.append(text)
+        if self.cell is not None:
+            self.cell.append(text)
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self.cell is not None:
+            if self.row is not None:
+                self.row.append("".join(self.cell).strip())
+            self.cell = None
+        elif tag == "tr" and self.row is not None:
+            self.rows.append(self.row)
+            self.row, self.cell = None, None
+
+
+def parse_tpex_daily_html(html, expected_day, include_etf=False):
+    parser = TpexDailyTable()
+    parser.feed(html)
+    dates = {iso_date(d) for d in re.findall(
+        r"資料日期\s*[:：]?\s*(\d{2,4}/\d{1,2}/\d{1,2})", " ".join(parser.parts))}
+    # Never substitute the requested date when the exchange doesn't confirm it.
+    if dates != {expected_day}:
+        return {}
+    required = ("代號", "名稱", "開盤", "最高", "最低", "收盤", "成交股數")
+    pos, output = None, {}
+    for row in parser.rows:
+        fields = [re.sub(r"\s+", "", x) for x in row]
+        if all(x in fields for x in required):
+            pos = {k: fields.index(k) for k in required}
+            continue
+        if pos is None or len(row) <= max(pos.values()):
+            continue
+        code = row[pos["代號"]].strip()
+        if not re.fullmatch(r"\d{4,6}", code):
+            continue
+        if not include_etf and (not re.fullmatch(r"[1-9]\d{3}", code) or code.startswith(("28", "91"))):
+            continue
+        o, h, lo, close, vol = [num(row[pos[k]]) for k in ("開盤", "最高", "最低", "收盤", "成交股數")]
+        if any(x is None for x in (o, h, lo, close, vol)):
+            continue
+        if not (o > 0 and close > 0 and h >= max(o, lo, close) and lo <= min(o, h, close) and vol >= 0):
+            continue
+        output[code] = {"code": code, "name": row[pos["名稱"]].strip(),
+                        "market": "上櫃", "date": expected_day,
+                        "open": o, "high": h, "low": lo, "close": close, "volume": int(vol)}
+    return output
+
+
+def latest_closed_weekday(now):
+    day = now.date()
+    if now.hour*60+now.minute < 13*60+30:
+        day -= timedelta(days=1)
+    while day.weekday() >= 5 or day.isoformat() in VERIFIED_CLOSURES:
+        day -= timedelta(days=1)
+    return day.isoformat()
+
+
+def fetch_tpex_recent(include_etf=False, asof=None, min_rows=500):
+    now = asof or datetime.now(TZ)
+    expected = latest_closed_weekday(now)
+    # Official date-scoped dailyQuotes table includes odd lots and after-hours
+    # trading; do not substitute the regular-lot-only 'otc' endpoint.
+    qs = urlencode({"date": expected.replace("-", "/"), "response": "html", "type": "DailyClose"})
+    urls = ["https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?"+qs,
+            "https://www.tpex.org.tw/web/stock/aftertrading/daily_close_quotes/stk_quote_result.php?l=zh-tw&o=htm"]
+    for url in urls:
+        try:
+            req = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
+            with urlopen(req, timeout=26) as res:
+                html = res.read().decode(res.headers.get_content_charset() or "utf-8")
+            rows = parse_tpex_daily_html(html, expected, include_etf=include_etf)
+            ordinary = sum(bool(re.fullmatch(r"[1-9]\d{3}", k)) and not k.startswith(("28","91")) for k in rows)
+            if ordinary >= min_rows:
+                print(f"TPEx official daily table {expected}: {ordinary} ordinary shares", flush=True)
+                return rows
+        except Exception as exc:
+            print(f"TPEx daily table unavailable: {type(exc).__name__}: {exc}", flush=True)
+    return {}
+
+
 def fetch_snapshots():
     snapshots, errors, dates = {}, [], {}
+    expected = latest_closed_weekday(datetime.now(TZ))
     for market, url in (("上市", TWSE), ("上櫃", TPEX)):
+        parsed, newest, primary_error = {}, None, None
         try:
             rows = get_json(url)
             if not isinstance(rows, list):
@@ -174,20 +267,28 @@ def fetch_snapshots():
             for r in parsed.values():
                 seen[r["date"]] = seen.get(r["date"], 0) + 1
             newest = max(seen, key=seen.get)
-            if seen[newest] < len(parsed) * .90:
-                raise ValueError("同一市場資料日期分歧")
+            if seen[newest] < len(parsed) * .90 or newest > expected:
+                raise ValueError("同一市場資料日期分歧或尚未收盤")
             parsed = {k: v for k, v in parsed.items() if v["date"] == newest}
-            if market == "上市":
-                recent = fetch_twse_recent()
+        except Exception as exc:
+            parsed, newest, primary_error = {}, None, str(exc)
+        if not newest or newest < expected:
+            # Replace a whole market snapshot, never mix days within one market.
+            try:
+                recent = (fetch_twse_recent() if market == "上市" else
+                          fetch_tpex_recent(min_rows=max(500, int(len(parsed)*.9))))
                 if recent:
                     newer = next(iter(recent.values()))["date"]
-                    if newer > newest:
-                        print(f"Using newer TWSE MI_INDEX {newer} instead of OpenAPI {newest}", flush=True)
+                    if newer <= expected and (not newest or newer > newest):
+                        print(f"Using official {market} fallback {newer} instead of OpenAPI {newest}", flush=True)
                         newest, parsed = newer, recent
-            dates[market] = newest
-            snapshots.update(parsed)
-        except Exception as exc:
-            errors.append(f"{market}行情取得失敗：{exc}")
+            except Exception as exc:
+                print(f"{market} fallback unavailable: {exc}", flush=True)
+        if not newest or not parsed:
+            errors.append(f"{market}行情取得失敗：{primary_error or '無有效官方行情'}")
+            continue
+        dates[market] = newest
+        snapshots.update(parsed)
     return snapshots, dates, errors
 
 
@@ -601,6 +702,8 @@ def run():
         trade_day = max(dates.values())
         report["market_date"] = trade_day
         report["universe"] = len(snapshots)
+        report["scanned_markets"] = [m for m, d in dates.items() if d == trade_day]
+        report["market_scope_complete"] = set(dates) == {"上市", "上櫃"} and all(d == trade_day for d in dates.values())
         if len(dates) != 2 or any(x != trade_day for x in dates.values()):
             report["warnings"].append("上市、上櫃資料日期不同；只計算最新交易日市場")
         stocks = [s for s in snapshots.values() if s["date"] == trade_day]
@@ -813,6 +916,12 @@ def self_test():
     assert iso_date("1151116") == "2026-11-16"
     assert iso_date("115/11/16") == "2026-11-16"
     assert num("1,230") == 1230
+    # Response date and exact named fields are mandatory; volume is in shares.
+    fixture = "<p>資料日期:115/12/04</p><table><tr><th>代號</th><th>名稱</th><th>收盤</th><th>開盤</th><th>最高</th><th>最低</th><th>成交股數</th></tr><tr><td>6147</td><td>頎邦</td><td>50</td><td>49</td><td>51</td><td>48</td><td>1,234,567</td></tr></table>"
+    assert parse_tpex_daily_html(fixture, "2026-12-04")["6147"]["volume"] == 1234567
+    assert not parse_tpex_daily_html(fixture, "2026-12-03")
+    assert not parse_tpex_daily_html(fixture.replace("成交股數", "成交張數"), "2026-12-04")
+    assert latest_closed_weekday(datetime(2026,12,7,9,0,tzinfo=TZ)) == "2026-12-04"
     sample = {"Date": "1151116", "Code": "2330", "Name": "範例",
               "OpeningPrice": "50", "HighestPrice": "52", "LowestPrice": "49",
               "ClosingPrice": "51", "TradeVolume": "1000000"}

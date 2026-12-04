@@ -61,9 +61,11 @@ jobs:
           python scripts/trade_quality.py
           python scripts/run_screener.py --self-test
           python -m unittest discover -s scripts -p test_staged_retest.py
-          python -c 'import re,pathlib; [pathlib.Path("/tmp/"+p.stem+".js").write_text(re.findall(r"<script[^>]*>(.*?)</script>",p.read_text(encoding="utf-8"),re.S)[-1],encoding="utf-8") for p in [pathlib.Path("index.html"),pathlib.Path("screener.html")]]'
+          python -c 'import re,pathlib; [pathlib.Path("/tmp/"+p.stem+".js").write_text(re.findall(r"<script[^>]*>(.*?)</script>",p.read_text(encoding="utf-8"),re.S)[-1],encoding="utf-8") for p in [pathlib.Path("index.html"),pathlib.Path("screener.html"),pathlib.Path("screener-legacy.html"),pathlib.Path("opportunities.html")]]'
           node --check /tmp/index.js
           node --check /tmp/screener.js
+          node --check /tmp/screener-legacy.js
+          node --check /tmp/opportunities.js
       - name: Smoke-test live market screener (PR only)
         if: github.event_name == 'pull_request'
         env:

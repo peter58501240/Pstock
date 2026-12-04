@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.request import Request, urlopen
-from run_screener import fetch_twse_recent
+from run_screener import fetch_twse_recent, fetch_tpex_recent, latest_closed_weekday
 
 SYMBOLS = {
     # Current holdings
@@ -157,9 +157,24 @@ def main():
         errors.append(f"TWSE: {type(e).__name__}: {e}")
 
     try:
-        merged.update(fetch_tpex())
+        otc = fetch_tpex()
     except Exception as e:
-        errors.append(f"TPEx: {type(e).__name__}: {e}")
+        otc = {}
+        print(f"WARNING: TPEx original source: {e}")
+    expected = latest_closed_weekday(datetime.now(TZ))
+    if not otc or any(x.get("market_date") != expected for x in otc.values()):
+        try:
+            recent = fetch_tpex_recent(include_etf=True)
+            for code in SYMBOLS:
+                item = recent.get(code)
+                if item and (code not in otc or item["date"] > (otc[code].get("market_date") or "")):
+                    otc[code] = {"close": item["close"], "name": item["name"],
+                                 "source": "TPEx official DailyClose", "market_date": item["date"]}
+        except Exception as e:
+            print(f"WARNING: TPEx official fallback: {e}")
+    if not otc:
+        errors.append("TPEx: 無有效官方行情")
+    merged.update(otc)
 
     now = datetime.now(TZ)
     found_dates = sorted({
