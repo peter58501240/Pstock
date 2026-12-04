@@ -2,7 +2,7 @@
 <style>
 :root{--ink:#172033;--muted:#65748a;--border:#e2e8f0;--blue:#2563eb}*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:var(--ink);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Noto Sans TC","Microsoft JhengHei",sans-serif}.wrap{max-width:1150px;margin:auto;padding:20px 14px 40px}a{color:var(--blue);font-weight:700;text-decoration:none}h1{font-size:25px;margin:8px 0}h2{font-size:18px;margin:24px 0 10px}.muted,small{color:var(--muted)}.notice{padding:12px 15px;border-radius:12px;background:#eaf1ff;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.card{background:white;border:1px solid var(--border);border-radius:14px;padding:16px;min-width:0}.card h3{margin:0;font-size:19px}.head{display:flex;justify-content:space-between;gap:8px}.numbers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}.numbers strong{display:block;font-size:17px}.score{font-size:25px;font-weight:800}.action{border-top:1px solid var(--border);padding-top:9px}.good{color:#087f52}.warn{color:#a46509}.tablewrap{overflow-x:auto;background:white;border:1px solid var(--border);border-radius:12px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:9px 12px;text-align:left;border-bottom:1px solid #eef0f5;white-space:nowrap}th{background:#f8fafc;color:var(--muted)}.summary{font-size:26px;font-weight:800}.note{font-size:12px;color:var(--muted)}@media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.grid{grid-template-columns:1fr}.wrap{padding:15px 10px}.card{padding:14px}}
 </style></head><body><main class="wrap"><a href="screener.html">← 每日智慧選股</a><h1>交易機會研究版</h1><div class="muted">與現行策略並行，不改正式候選。找接近支撐、平台突破或初期轉強的可研究機會；條件尚未成熟不等於買點。</div><div id="status" class="notice">讀取資料中…</div>
-<div class="grid" id="summary"></div><h2>今日值得研究的股票（最多10檔）</h2><label class="muted">實驗排序 <select id="rankMode" style="padding:8px;border:1px solid var(--border);border-radius:8px;background:white"><option value="v1">V1｜原交易機會排序</option><option value="v2">V2｜加入10／20日相對強弱</option></select></label><p class="note">兩版使用相同的型態及風控，不改正式選股；V2僅改排序。</p><div id="cards" class="grid"></div>
+<section><h2>第四輪｜日線波段基準</h2><p class="note">獨立研究：先辨識合理位置，再區分等待與收盤確認。以實際支撐與至少1 ATR設初始失敗線，8%為預估進場風險上限；收盤破MA10、結構或8%時次日開盤退出。比較是否需要已知2R門檻，未知壓力不虛構目標。正式策略仍不變。</p><div id="swingSummary" class="grid"></div><div id="swingCards" class="grid" style="margin-top:12px"></div><h3>歷史比較（相同訊號與退出規則）</h3><div id="swingResults" class="tablewrap"></div><p id="swingLimits" class="note"></p></section><div class="grid" id="summary"></div><h2>今日值得研究的股票（最多10檔）</h2><label class="muted">實驗排序 <select id="rankMode" style="padding:8px;border:1px solid var(--border);border-radius:8px;background:white"><option value="v1">V1｜原交易機會排序</option><option value="v2">V2｜加入10／20日相對強弱</option></select></label><p class="note">兩版使用相同的型態及風控，不改正式選股；V2僅改排序。</p><div id="cards" class="grid"></div>
 <h2>現行策略淘汰診斷</h2><p class="note">各項原因可重疊，不能加總成淘汰總數。另列實際首要原因。</p><div id="diagnostics" class="grid"></div>
 <h2>研究版型態診斷</h2><div id="routes" class="card"></div>
 <h2>同一批歷史資料的新舊比較</h2><p class="note">比較每個訊號日名單與次日開盤至第5／10交易日收盤的漲跌。不是實際交易績效，不含觸發、停損、交易費或部位配置。</p><div id="replay" class="tablewrap"></div><p id="limitations" class="note"></p><h2>條件式進場模擬：V1 與 V2</h2><p class="note">最多等待5個交易日確認，下一交易日開盤重新驗證價格；持有最多10日，模擬結構停損、已知壓力出場及費稅。上方壓力未知不模擬成交。進場日不假設可當沖賣出。</p><div id="executionSummary" class="grid"></div><h3>不同型態的結果</h3><div id="executionTypes" class="tablewrap"></div><h3>逐日比較</h3><div id="executionDays" class="tablewrap"></div><p id="executionLimits" class="note"></p><h2>第三輪｜逐日追蹤與排序診斷</h2><p class="note">相同訊號、相同風控。逐日追蹤版在5日內以最新已完成收盤重新計算參考上限；原失敗線不可放寬，破線即失效。開盤不合格不追價，只能等下一次收盤重新確認。以下比較完整候選母體與前10名，而非只挑最好的歷史結果。</p><div id="followup" class="tablewrap"></div><p id="followupNote" class="note"></p>
@@ -15,6 +15,7 @@ const pairs=o=>Object.entries(o||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>"<div>"
 let lastPayload=null;
 function paint(p){
  lastPayload=p;
+ renderSwing(p.swing_benchmark);
  const lab=p.opportunity_lab;
  if(lab?.status!=="ready"){$("status").textContent=lab?.error||"研究版資料尚未產生；不使用舊資料冒充。";return;}
  const mode=$("rankMode").value;
@@ -49,6 +50,21 @@ function renderExecution(r){
  $("executionTypes").innerHTML="<table><thead>"+tableHead+"</thead><tbody>"+["v1","v2"].flatMap(k=>Object.entries(r.by_type[k]||{}).map(([t,x])=>"<tr><td>"+e(label[k]+" "+t)+"</td>"+cells(x)+"</tr>")).join("")+"</tbody></table>";
  $("executionDays").innerHTML="<table><thead><tr><th>訊號日期</th><th>共同母體</th><th>共同合格</th><th>V1 成交／訊號</th><th>V1 淨報酬</th><th>V2 成交／訊號</th><th>V2 淨報酬</th></tr></thead><tbody>"+r.days.map(x=>"<tr><td>"+e(x.date)+"</td><td>"+e(x.eligible)+"</td><td>"+e(x.qualified)+"</td><td>"+e(x.v1.resolved_trades)+"/"+e(x.v1.signals)+"</td><td>"+pct(x.v1.mean_net_pct)+"</td><td>"+e(x.v2.resolved_trades)+"/"+e(x.v2.signals)+"</td><td>"+pct(x.v2.mean_net_pct)+"</td></tr>").join("")+"</tbody></table>";
  $("executionLimits").textContent="假設買賣手續費各 "+r.parameters.fee_pct+"%、賣出稅 "+r.parameters.tax_pct+"%、單邊滑價 "+r.parameters.slippage_pct+"%。"+r.limitations;
+}
+
+
+function renderSwing(s){
+ if(s?.status!=="ready"){
+  $("swingSummary").textContent=s?.error||"尚未取得第四輪資料";return;
+ }
+ $("swingSummary").innerHTML=[["研究母體",s.evaluated],["合理位置候選",s.qualified],["收盤確認",s.confirmed]].map(([k,v])=>'<div class="card"><small>'+e(k)+'</small><div class="summary">'+e(v)+'</div></div>').join("");
+ $("swingCards").innerHTML=(s.candidates||[]).map(x=>'<article class="card"><div class="head"><div><small>'+e(x.setup)+'</small><h3>'+e(x.name)+' '+e(x.code)+'</h3></div><div class="score">'+fmt(x.score,0)+'</div></div><b class="'+(x.ready?"good":"warn")+'">'+e(x.state)+'</b><div class="numbers">'+[["收盤",fmt(x.close)],["MA10",fmt(x.ma10)],["支撐",fmt(x.support)],["觸發參考",fmt(x.trigger)],["失敗線",fmt(x.stop)],["風控上限",fmt(x.cap)],["預估風險",fmt(x.risk_pct)+"%"],["風險／ATR",fmt(x.risk_atr)],["已知壓力",fmt(x.target)],["已知盈虧比",x.rr==null?"未知":fmt(x.rr)+"R"]].map(([k,v])=>"<div><small>"+e(k)+"</small><strong>"+e(v)+"</strong></div>").join("")+'</div><div class="action">'+e(x.action)+'</div><a href="index.html?stock='+encodeURIComponent(x.code)+'">分析圖表 →</a></article>').join("")||'<div class="card">目前無合理位置候選。</div>';
+ const r=s.replay;
+ if(r?.status!=="exploratory"){$("swingResults").textContent=r?.error||"歷史資料不足";return;}
+ const labels={all:"全體研究",top10:"每日前10",rest:"其餘研究"};
+ const cells=x=>"<td>"+e(x?.resolved_trades)+"/"+e(x?.signals)+"</td><td>"+pct(x?.mean_net_pct)+"</td><td>"+pct(x?.win_pct)+"</td><td>"+pct(x?.worst_pct)+"</td>";
+ $("swingResults").innerHTML='<table><thead><tr><th rowspan="2">候選群組</th><th colspan="4">MA10退出｜不要求已知2R</th><th colspan="4">MA10退出｜要求已知2R</th></tr><tr>'+Array(2).fill("<th>可估算交易／訊號</th><th>平均淨報酬</th><th>獲利比例</th><th>最差</th>").join("")+'</tr></thead><tbody>'+Object.entries(r.groups||{}).map(([k,x])=>"<tr><td>"+e(labels[k]||k.replace("type:",""))+"</td>"+cells(x.trend)+cells(x.known2r)+"</tr>").join("")+"</tbody></table>";
+ $("swingLimits").textContent="歷史訊號日 "+r.days.length+" 個。"+r.limitations;
 }
 
 function renderFollowup(f){

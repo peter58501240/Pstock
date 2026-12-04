@@ -755,6 +755,23 @@ def run():
             report["opportunity_lab"] = {"status":"error","error":str(exc)}
             print("Opportunity lab error: "+str(exc), flush=True)
 
+        # Independent EOD benchmark. No changes to existing ABC or V1/V2/V3.
+        try:
+            import swing_benchmark as swing
+            swing_rows = swing.select(lab_inputs)
+            benchmark = {
+                "version": swing.VERSION, "status": "ready",
+                "evaluated": len(lab_inputs), "qualified": len(swing_rows),
+                "confirmed": sum(x["ready"] for x in swing_rows),
+                "candidates": swing_rows[:10],
+                "replay": swing.replay(history, stocks, calendar, research_prefilter,
+                                      research_liquidity, legacy_liquidity)}
+            report["swing_benchmark"] = benchmark
+            print("EOD swing "+json.dumps({k:v for k,v in benchmark.items() if k!="candidates"}, ensure_ascii=False), flush=True)
+        except Exception as exc:
+            report["swing_benchmark"] = {"status":"error","error":str(exc)}
+            print("EOD swing error "+str(exc), flush=True)
+
         fresh = len(dates) == 2 and all(x == trade_day for x in dates.values())
         coverage = report["history_ready"]/max(1, report["eligible"])
         if coverage < 1:
@@ -831,6 +848,8 @@ def self_test():
     assert opportunity_validation.self_test()
     import opportunity_followup
     assert opportunity_followup.self_test()
+    import swing_benchmark
+    assert swing_benchmark.self_test()
     history_self_test()
     assert set(evaluated["classic"]) == {"macd_flip", "bb_true_open", "ma20_rising"}
     assert evaluated["classic_match_count"] == sum(evaluated["classic"].values())
