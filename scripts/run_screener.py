@@ -767,7 +767,16 @@ def run():
                 "replay": swing.replay(history, stocks, calendar, research_prefilter,
                                       research_liquidity, legacy_liquidity)}
             report["swing_benchmark"] = benchmark
-            print("EOD swing "+json.dumps({k:v for k,v in benchmark.items() if k!="candidates"}, ensure_ascii=False), flush=True)
+            try:
+                import swing_sensitivity as sensitivity
+                audit = sensitivity.replay(history, stocks, calendar, research_prefilter,
+                                           research_liquidity, legacy_liquidity)
+                benchmark["sensitivity"] = audit
+                print("Swing sensitivity "+json.dumps(audit, ensure_ascii=False), flush=True)
+            except Exception as exc:
+                benchmark["sensitivity"] = {"status":"error","error":str(exc)}
+                print("Swing sensitivity error "+str(exc), flush=True)
+            print("EOD swing "+json.dumps({k:v for k,v in benchmark.items() if k not in ("candidates","sensitivity")}, ensure_ascii=False), flush=True)
         except Exception as exc:
             report["swing_benchmark"] = {"status":"error","error":str(exc)}
             print("EOD swing error "+str(exc), flush=True)
@@ -850,6 +859,8 @@ def self_test():
     assert opportunity_followup.self_test()
     import swing_benchmark
     assert swing_benchmark.self_test()
+    import swing_sensitivity
+    assert swing_sensitivity.self_test()
     history_self_test()
     assert set(evaluated["classic"]) == {"macd_flip", "bb_true_open", "ma20_rising"}
     assert evaluated["classic_match_count"] == sum(evaluated["classic"].values())
