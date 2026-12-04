@@ -22,7 +22,7 @@ from trade_quality import assess_quality, quality_score, run_self_test as qualit
 from staged_retest import apply_staged_retest, scan_retest
 from history_integrity import (
     recent_continuous_history, recent_reference_is_verified,
-    refresh_prices, self_test as history_self_test
+    refresh_prices, clean_reference_days, VERIFIED_CLOSURES, self_test as history_self_test
 )
 
 TZ = timezone(timedelta(hours=8))
@@ -273,13 +273,15 @@ def fetch_reference_calendar(trade_day):
     Both TWSE/TPEx use the same ordinary stock trading calendar in this
     strategy's daily timeframe. A missing reference stops the quality gate.
     """
+    if trade_day in VERIFIED_CLOSURES:
+        raise RuntimeError("官方快照日期落於已確認休市日")
     dates = {trade_day}
     sources = []
     errors = []
     for code in ("2330", "0050"):
         try:
             bars = fetch_yahoo({"code": code, "market": "上市"})
-            reference = [b[0] for b in bars if b[0] <= trade_day]
+            reference = clean_reference_days(bars, trade_day)
             if len(reference) < MIN_BARS:
                 raise ValueError("歷史交易日曆不足 70 日")
             newest = datetime.strptime(reference[-1], "%Y-%m-%d").date()

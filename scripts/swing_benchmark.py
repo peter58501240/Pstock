@@ -107,7 +107,7 @@ def select(inputs):
     rows.sort(key=lambda x:(not x["ready"],-x["score"],x["code"]))
     return rows
 
-def simulate(item,prior,future,require_known_2r):
+def simulate(item,prior,future,require_known_2r, *, exit_on_ma10=True):
     """Next-open entry; MA10/structure/8% close exit at following open.
     No fabricated target for unknown overhead. No intraday stop assumption.
     Stop loss can exceed 8% on gaps or within-session moves; reported honestly.
@@ -139,7 +139,7 @@ def simulate(item,prior,future,require_known_2r):
             exit_reason="hard_loss_close"
         elif close<=item["stop"]:
             exit_reason="structure_close"
-        elif close<ma10:
+        elif exit_on_ma10 and close<ma10:
             exit_reason="ma10_close"
         else:
             continue
@@ -220,5 +220,12 @@ def self_test():
     assert out["exit_reason"]=="hard_loss_close" and out["return"]<-8 and out["holding_days"]==1,out
     target={**item,"target":115}
     assert simulate(target,prior,f,True)==simulate(target,prior,f,False)
+    # MA10 breach without a structural or hard-loss breach is the only changed rule.
+    dip=[b[:] for b in f];dip[0][1:5]=[101,102,97,98]
+    ma=simulate(item,prior,dip,False)
+    structure=simulate(item,prior,dip,False,exit_on_ma10=False)
+    assert ma["exit_reason"]=="ma10_close" and ma["holding_days"]==1,ma
+    assert structure["exit_reason"]=="time" and structure["holding_days"]==HOLD,structure
+    assert simulate(item,prior,stop,False,exit_on_ma10=False)["exit_reason"]=="hard_loss_close"
     assert select([])==[]
     return True

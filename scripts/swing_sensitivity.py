@@ -7,7 +7,7 @@ from statistics import mean, median
 from history_integrity import valid_bar
 from swing_benchmark import identify, simulate, HOLD, LIMIT
 
-VERSION = "swing_sensitivity_v1"
+VERSION = "swing_sensitivity_v2"
 WINDOW = 60
 ARMS = ("base","ret5","ret10","ret20")
 HORIZONS = (5,10,20)
@@ -65,6 +65,7 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
     cut=start+(end-start+1)*2//3
     records={a:[] for a in ARMS}
     daily=[]
+    exit_pairs=[]
     for i in range(start,end+1):
         tails={}
         rows=[]
@@ -92,6 +93,7 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
                 rows.append({**x,"returns":returns})
         for n in HORIZONS: dist[n].sort()
         eligible=len(dist[5])
+        # A zero-coverage date is a data failure, not a no-candidate market.
         breadth=above/eligible if eligible else None
         regime=("unknown" if breadth is None else "weak" if breadth<.4 else "strong" if breadth>.6 else "mixed")
         split="early" if i<cut else "late"
@@ -103,7 +105,11 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
                 code=x["code"]
                 future=[maps[code].get(d) for d in days[i+1:i+HOLD+2]]
                 trade=simulate(x,tails[code],future,False)
-                records[arm].append({**trade,"signal_date":days[i],"regime":regime,"split":split,"code":code})
+                record={**trade,"signal_date":days[i],"regime":regime,"split":split,"code":code}
+                records[arm].append(record)
+                if arm=="base":
+                    other=simulate(x,tails[code],future,False,exit_on_ma10=False)
+                    exit_pairs.append((record,{**other,"signal_date":days[i],"regime":regime,"split":split,"code":code}))
     groups={}
     for arm,rs in records.items():
         groups[arm]={"all":summarize(rs)}
@@ -121,8 +127,25 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
             seen[x["code"]]=i+HOLD+2
             unique.append(x)
         groups[arm]["cooldown"]=summarize(unique)
+    exits={}
+    for key in ("all","weak","mixed","strong","early","late"):
+        cohort=[(x,y) for x,y in exit_pairs if key=="all" or x["regime"]==key or x["split"]==key]
+        # Paired comparisons must use exactly the same known entries and
+        # resolved exits. Report unresolved pairs rather than silently favoring an arm.
+        matched=[(x,y) for x,y in cohort if x["status"]==y["status"]=="filled"]
+        diffs=[y["return"]-x["return"] for x,y in matched]
+        exits[key]={"ma10":summarize([x for x,y in cohort]),"structure":summarize([y for x,y in cohort]),
+                    "matched":len(matched),"matched_ma10":summarize([x for x,y in matched]),
+                    "matched_structure":summarize([y for x,y in matched]),
+                    "mean_difference":round(mean(diffs),3) if diffs else None,
+                    "median_difference":round(median(diffs),3) if diffs else None,
+                    "improved":sum(v>0 for v in diffs),"worsened":sum(v<0 for v in diffs),
+                    "unresolved_pairs":sum((x["status"]=="filled")!=(y["status"]=="filled") for x,y in cohort)}
     return {"status":"exploratory","version":VERSION,"days":daily,"groups":groups,
-            "limits":"近60個可完整觀察後續行情的連續訊號日；相同型態、進場與MA10/結構/8%退出，5/10/20日版本僅加20分相對排名。強弱以當日符合流動性母體站上MA20比例（低於40%／高於60%）分類，非大盤指數。前後段僅時間切片，非真正樣本外。現存母體、除權息與流動性限制、重疊訊號仍可能偏誤；冷卻組僅檢查重複股票，非組合回測。無法估算成交另列，不當零報酬。未選定最佳參數。"}
+            "data_quality":{"zero_coverage_dates":[x["date"] for x in daily if x["eligible"]==0],
+                            "valid_signal_days":sum(x["eligible"]>0 for x in daily)},
+            "exit_comparison":exits,
+            "limits":"近60個可完整觀察後續行情的連續訊號日；相同型態、進場與MA10/結構/8%退出，5/10/20日版本僅加20分相對排名。強弱以當日符合流動性母體站上MA20比例（低於40%／高於60%）分類，非大盤指數。前後段僅時間切片，非真正樣本外。現存母體、除權息與流動性限制、重疊訊號仍可能偏誤；冷卻組僅檢查重複股票，非組合回測。無法估算成交另列，不當零報酬。未選定最佳參數。退出比較只改MA10收盤退出是否啟用；兩版均保留結構、8%收盤及10日持有上限，次日開盤執行。比較只屬歷史研究，可能出現超過8%的虧損。"}
 
 def self_test():
     d={n:[-.1,0,.1] for n in HORIZONS}
