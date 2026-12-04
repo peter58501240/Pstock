@@ -725,10 +725,13 @@ def run():
         # Independent experimental branch; failures cannot alter the existing ranking.
         try:
             import opportunity_lab as lab
-            plans, diagnostics = lab.select(lab_inputs)
+            import opportunity_validation as validation
+            qualified, diagnostics = lab.select(lab_inputs, all_candidates=True)
+            plans, context_plans = validation.compare_ranks(lab_inputs, qualified)
             report["opportunity_lab"] = {
                 "version": lab.VERSION, "status": "ready", "candidates": plans,
-                "diagnostics": diagnostics, "old_diagnostics": lab.old_diagnostics(abc)}
+                "diagnostics": diagnostics, "old_diagnostics": lab.old_diagnostics(abc),
+                "context_candidates": context_plans}
             print("Opportunity lab "+json.dumps(diagnostics, ensure_ascii=False), flush=True)
             print("Old gate diagnostics "+json.dumps(report["opportunity_lab"]["old_diagnostics"], ensure_ascii=False), flush=True)
             try:
@@ -738,6 +741,14 @@ def run():
                 print("Opportunity replay "+json.dumps(comparison, ensure_ascii=False), flush=True)
             except Exception as exc:
                 report["opportunity_lab"]["replay"] = {"status":"error","error":str(exc)}
+            try:
+                execution = validation.replay(history, stocks, calendar, research_prefilter,
+                                              research_liquidity, legacy_liquidity)
+                report["opportunity_lab"]["execution_replay"] = execution
+                print("Conditional replay "+json.dumps(execution, ensure_ascii=False), flush=True)
+            except Exception as exc:
+                report["opportunity_lab"]["execution_replay"] = {"status":"error","error":str(exc)}
+                print("Conditional replay error "+str(exc), flush=True)
         except Exception as exc:
             report["opportunity_lab"] = {"status":"error","error":str(exc)}
             print("Opportunity lab error: "+str(exc), flush=True)
@@ -814,6 +825,8 @@ def self_test():
     assert quality_self_test()
     import opportunity_lab
     assert opportunity_lab.self_test()
+    import opportunity_validation
+    assert opportunity_validation.self_test()
     history_self_test()
     assert set(evaluated["classic"]) == {"macd_flip", "bb_true_open", "ma20_rising"}
     assert evaluated["classic_match_count"] == sum(evaluated["classic"].values())

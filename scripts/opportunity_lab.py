@@ -132,7 +132,10 @@ def find_opportunities(stock, bars):
                           distance_pct=round((entry/close-1)*100,2),
                           dist_ma20=round((close/ma20-1)*100,2),
                           vol_ratio=round(vol_ratio,2), score=round(score,1),
-                          evidence=evidence, is_confirmed=state=="確認待複核"))
+                          evidence=evidence, is_confirmed=state=="確認待複核",
+                          execution_plan={"stop":stop,"support":support,"trigger":trigger,
+                              "reference":entry,"ceiling":max_price,"target":resistance,
+                              "volume_floor":1.1 if kind=="強勢平台整理" else .9}))
 
     # 1. Actual touch of MA10/MA20 or confirmed price support in last five bars.
     # A moving average is not itself a structural stop; use observed pullback low.
@@ -191,7 +194,7 @@ def find_opportunities(stock, bars):
     return max(plans,key=lambda x:(x["score"],-x["risk_pct"],x["setup"])),rejected
 
 
-def select(inputs):
+def select(inputs, all_candidates=False):
     reasons=Counter()
     result=[]
     for stock,bars in inputs:
@@ -200,7 +203,7 @@ def select(inputs):
         if best:
             result.append(best)
     result.sort(key=lambda x:(-x["score"],x["risk_pct"],x["code"]))
-    return result[:MAX_NAMES], {"evaluated":len(inputs),"qualified":len(result),
+    return (result if all_candidates else result[:MAX_NAMES]), {"evaluated":len(inputs),"qualified":len(result),
                                 "types":dict(Counter(x["setup"] for x in result)),
                                 "states":dict(Counter(x["state"] for x in result)),
                                 "route_rejections":dict(reasons)}
