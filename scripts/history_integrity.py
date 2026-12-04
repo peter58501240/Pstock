@@ -9,6 +9,22 @@ from datetime import date, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import math
 
+# Verified exchange-wide full-day closures only. Do not infer a closure
+# from an empty stock cohort or remove a real session to hide missing bars.
+# 2026-10-23: Typhoon closure announced by TWSE and TPEx (2026-10-22).
+# https://www.cna.com.tw/news/afe/202610220388.aspx
+# 2026-10-26: exchange holiday, Taiwan Retrocession Day substitute holiday.
+# https://www.twse.com.tw/holidaySchedule/holidaySchedule?queryYear=115&response=html
+VERIFIED_CLOSURES = frozenset({"2026-10-23", "2026-10-26"})
+
+
+def clean_reference_days(bars, trade_day):
+    # A liquid benchmark with zero volume does not independently establish
+    # a trading session. Known closures override even positive-volume anomalies.
+    return sorted({b[0] for b in bars if valid_bar(b)
+                   and b[0] <= trade_day and b[0] not in VERIFIED_CLOSURES
+                   and float(b[5]) > 0})
+
 
 def valid_bar(row):
     if not isinstance(row, (list, tuple)) or len(row) != 6:
@@ -78,7 +94,7 @@ def recent_reference_is_verified(last_reference_day, trade_day):
             return False
         cursor = last + timedelta(days=1)
         while cursor < today:
-            if cursor.weekday() < 5:
+            if cursor.weekday() < 5 and cursor.isoformat() not in VERIFIED_CLOSURES:
                 return False
             cursor += timedelta(days=1)
         return True
@@ -181,6 +197,13 @@ def self_test():
     assert recent_reference_is_verified("2026-11-13", "2026-11-16")
     assert not recent_reference_is_verified("2026-11-16", "2026-11-18")
     assert not recent_reference_is_verified("2026-11-13", "2026-11-18")
+
+    # Verified holiday/typhoon closures are not missing trading sessions.
+    assert recent_reference_is_verified("2026-10-22", "2026-10-27")
+    assert not recent_reference_is_verified("2026-10-21", "2026-10-27")
+    fake = [["2026-10-22",30,31,29,30,100],["2026-10-23",30,31,29,30,100],
+            ["2026-10-26",30,31,29,30,0],["2026-10-27",30,31,29,30,100]]
+    assert clean_reference_days(fake,"2026-10-27")==["2026-10-22","2026-10-27"]
 
     # Wrong latest date, and calendar quality failures, are rejected.
     assert recent_continuous_history(complete[:-1], dates, dates[-1])[0] == "stale"

@@ -22,7 +22,7 @@ from trade_quality import assess_quality, quality_score, run_self_test as qualit
 from staged_retest import apply_staged_retest, scan_retest
 from history_integrity import (
     recent_continuous_history, recent_reference_is_verified,
-    refresh_prices, self_test as history_self_test
+    refresh_prices, clean_reference_days, VERIFIED_CLOSURES, self_test as history_self_test
 )
 
 TZ = timezone(timedelta(hours=8))
@@ -273,13 +273,15 @@ def fetch_reference_calendar(trade_day):
     Both TWSE/TPEx use the same ordinary stock trading calendar in this
     strategy's daily timeframe. A missing reference stops the quality gate.
     """
+    if trade_day in VERIFIED_CLOSURES:
+        raise RuntimeError("官方快照日期落於已確認休市日")
     dates = {trade_day}
     sources = []
     errors = []
     for code in ("2330", "0050"):
         try:
             bars = fetch_yahoo({"code": code, "market": "上市"})
-            reference = [b[0] for b in bars if b[0] <= trade_day]
+            reference = clean_reference_days(bars, trade_day)
             if len(reference) < MIN_BARS:
                 raise ValueError("歷史交易日曆不足 70 日")
             newest = datetime.strptime(reference[-1], "%Y-%m-%d").date()
@@ -641,6 +643,7 @@ def run():
                 report["warnings"].append(f"{code} 下載異常：{why}")
 
         items = []
+        lab_inputs = []
         originals = []
         market_returns = []
         legacy_returns = []
@@ -681,6 +684,7 @@ def run():
             if not (legacy_ok or research_ok):
                 continue
             report["research_liquid"] += 1
+            lab_inputs.append((stock, continuous))
             ret = (float(continuous[-1][4])/float(continuous[-21][4])-1)*100
             market_returns.append(ret)
             if legacy_ok:
@@ -720,6 +724,65 @@ def run():
             "research_pool": aa["primary"]+aa["observe"], "watch": aa["primary"],
             "wait": aa["observe"], "avoid": aa["excluded"], "listed": aa["listed"]}
         report["a_exclusions"] = [x for x in report["entry_exclusions"] if x["group"] == "A"]
+        # Independent experimental branch; failures cannot alter the existing ranking.
+        try:
+            import opportunity_lab as lab
+            import opportunity_validation as validation
+            qualified, diagnostics = lab.select(lab_inputs, all_candidates=True)
+            plans, context_plans = validation.compare_ranks(lab_inputs, qualified)
+            report["opportunity_lab"] = {
+                "version": lab.VERSION, "status": "ready", "candidates": plans,
+                "diagnostics": diagnostics, "old_diagnostics": lab.old_diagnostics(abc),
+                "context_candidates": context_plans}
+            print("Opportunity lab "+json.dumps(diagnostics, ensure_ascii=False), flush=True)
+            print("Old gate diagnostics "+json.dumps(report["opportunity_lab"]["old_diagnostics"], ensure_ascii=False), flush=True)
+            try:
+                comparison = lab.replay(history, stocks, calendar, evaluate, rank_candidates,
+                                        research_prefilter, research_liquidity, legacy_liquidity)
+                report["opportunity_lab"]["replay"] = comparison
+                print("Opportunity replay "+json.dumps(comparison, ensure_ascii=False), flush=True)
+            except Exception as exc:
+                report["opportunity_lab"]["replay"] = {"status":"error","error":str(exc)}
+            try:
+                execution = validation.replay(history, stocks, calendar, research_prefilter,
+                                              research_liquidity, legacy_liquidity)
+                report["opportunity_lab"]["execution_replay"] = execution
+                # Keep logs compact: daily full cohort comparison is in the JSON report.
+                print("Conditional replay "+json.dumps({k:v for k,v in execution.items() if k!="followup"}, ensure_ascii=False), flush=True)
+                print("Rolling followup "+json.dumps(execution.get("followup",{}).get("groups",{}), ensure_ascii=False), flush=True)
+            except Exception as exc:
+                report["opportunity_lab"]["execution_replay"] = {"status":"error","error":str(exc)}
+                print("Conditional replay error "+str(exc), flush=True)
+        except Exception as exc:
+            report["opportunity_lab"] = {"status":"error","error":str(exc)}
+            print("Opportunity lab error: "+str(exc), flush=True)
+
+        # Independent EOD benchmark. No changes to existing ABC or V1/V2/V3.
+        try:
+            import swing_benchmark as swing
+            swing_rows = swing.select(lab_inputs)
+            benchmark = {
+                "version": swing.VERSION, "status": "ready",
+                "evaluated": len(lab_inputs), "qualified": len(swing_rows),
+                "confirmed": sum(x["ready"] for x in swing_rows),
+                "candidates": swing_rows[:10],
+                "replay": swing.replay(history, stocks, calendar, research_prefilter,
+                                      research_liquidity, legacy_liquidity)}
+            report["swing_benchmark"] = benchmark
+            try:
+                import swing_sensitivity as sensitivity
+                audit = sensitivity.replay(history, stocks, calendar, research_prefilter,
+                                           research_liquidity, legacy_liquidity)
+                benchmark["sensitivity"] = audit
+                print("Swing sensitivity "+json.dumps(audit, ensure_ascii=False), flush=True)
+            except Exception as exc:
+                benchmark["sensitivity"] = {"status":"error","error":str(exc)}
+                print("Swing sensitivity error "+str(exc), flush=True)
+            print("EOD swing "+json.dumps({k:v for k,v in benchmark.items() if k not in ("candidates","sensitivity")}, ensure_ascii=False), flush=True)
+        except Exception as exc:
+            report["swing_benchmark"] = {"status":"error","error":str(exc)}
+            print("EOD swing error "+str(exc), flush=True)
+
         fresh = len(dates) == 2 and all(x == trade_day for x in dates.values())
         coverage = report["history_ready"]/max(1, report["eligible"])
         if coverage < 1:
@@ -790,6 +853,16 @@ def self_test():
     assert cache["2330"][-1][0] == bars[-1][0]
     assert cache["2330"][-1][5] == 1000
     assert quality_self_test()
+    import opportunity_lab
+    assert opportunity_lab.self_test()
+    import opportunity_validation
+    assert opportunity_validation.self_test()
+    import opportunity_followup
+    assert opportunity_followup.self_test()
+    import swing_benchmark
+    assert swing_benchmark.self_test()
+    import swing_sensitivity
+    assert swing_sensitivity.self_test()
     history_self_test()
     assert set(evaluated["classic"]) == {"macd_flip", "bb_true_open", "ma20_rising"}
     assert evaluated["classic_match_count"] == sum(evaluated["classic"].values())
