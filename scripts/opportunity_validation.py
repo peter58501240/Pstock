@@ -104,6 +104,12 @@ def simulate(item, prior, future):
         return {"status":"uncertain_fill"}
     if float(entry_bar[2])==float(entry_bar[3]):
         return {"status":"uncertain_fill"}
+    return simulate_exit(entry, stop, target, idx, future)
+
+
+def simulate_exit(entry, stop, target, idx, future):
+    """Shared V1/V2/V3 exit assumptions; preserve frozen baseline behavior."""
+    entry_bar = future[idx]
     # No intraday sale on entry day; the first legal modeled exit is next open.
     forced_exit=float(entry_bar[3])<=stop
     price=None
@@ -165,6 +171,9 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
     rows=[]
     total={"v1":[],"v2":[]}
     types={"v1":{},"v2":{}}
+    import opportunity_followup as followup
+    cohorts={}
+    cohort_days=[]
     for i in reversed(indices):
         day=days[i]
         inputs=[]
@@ -204,7 +213,16 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
             row[key]=summarize(results)
             total[key].extend(results)
         rows.append(row)
+        def future_for(code):
+            return [by_code[code].get(d) for d in days[i+1:i+LOOK_FORWARD+1]]
+        daily=followup.analyze_cohort(qualified,v1,v2,tails,future_for)
+        cohort_days.append({"date":day,"groups":followup.summarize_cohorts({k:v for k,v in daily.items() if k in ("all","v1_top","v2_top")})})
+        for key,policies in daily.items():
+            bucket=cohorts.setdefault(key,{"frozen":[],"rolling":[]})
+            for policy,records in policies.items():
+                bucket[policy].extend(records)
     return {"status":"exploratory","version":VERSION,"days":rows,
+            "followup":{"version":followup.VERSION,"groups":followup.summarize_cohorts(cohorts),"days":cohort_days},
             "summary":{key:summarize(v) for key,v in total.items()},
             "by_type":{key:{kind:summarize(v) for kind,v in groups.items()}
                        for key,groups in types.items()},

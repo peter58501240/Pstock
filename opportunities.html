@@ -5,7 +5,7 @@
 <div class="grid" id="summary"></div><h2>今日值得研究的股票（最多10檔）</h2><label class="muted">實驗排序 <select id="rankMode" style="padding:8px;border:1px solid var(--border);border-radius:8px;background:white"><option value="v1">V1｜原交易機會排序</option><option value="v2">V2｜加入10／20日相對強弱</option></select></label><p class="note">兩版使用相同的型態及風控，不改正式選股；V2僅改排序。</p><div id="cards" class="grid"></div>
 <h2>現行策略淘汰診斷</h2><p class="note">各項原因可重疊，不能加總成淘汰總數。另列實際首要原因。</p><div id="diagnostics" class="grid"></div>
 <h2>研究版型態診斷</h2><div id="routes" class="card"></div>
-<h2>同一批歷史資料的新舊比較</h2><p class="note">比較每個訊號日名單與次日開盤至第5／10交易日收盤的漲跌。不是實際交易績效，不含觸發、停損、交易費或部位配置。</p><div id="replay" class="tablewrap"></div><p id="limitations" class="note"></p><h2>條件式進場模擬：V1 與 V2</h2><p class="note">最多等待5個交易日確認，下一交易日開盤重新驗證價格；持有最多10日，模擬結構停損、已知壓力出場及費稅。上方壓力未知不模擬成交。進場日不假設可當沖賣出。</p><div id="executionSummary" class="grid"></div><h3>不同型態的結果</h3><div id="executionTypes" class="tablewrap"></div><h3>逐日比較</h3><div id="executionDays" class="tablewrap"></div><p id="executionLimits" class="note"></p>
+<h2>同一批歷史資料的新舊比較</h2><p class="note">比較每個訊號日名單與次日開盤至第5／10交易日收盤的漲跌。不是實際交易績效，不含觸發、停損、交易費或部位配置。</p><div id="replay" class="tablewrap"></div><p id="limitations" class="note"></p><h2>條件式進場模擬：V1 與 V2</h2><p class="note">最多等待5個交易日確認，下一交易日開盤重新驗證價格；持有最多10日，模擬結構停損、已知壓力出場及費稅。上方壓力未知不模擬成交。進場日不假設可當沖賣出。</p><div id="executionSummary" class="grid"></div><h3>不同型態的結果</h3><div id="executionTypes" class="tablewrap"></div><h3>逐日比較</h3><div id="executionDays" class="tablewrap"></div><p id="executionLimits" class="note"></p><h2>第三輪｜逐日追蹤與排序診斷</h2><p class="note">相同訊號、相同風控。逐日追蹤版在5日內以最新已完成收盤重新計算參考上限；原失敗線不可放寬，破線即失效。開盤不合格不追價，只能等下一次收盤重新確認。以下比較完整候選母體與前10名，而非只挑最好的歷史結果。</p><div id="followup" class="tablewrap"></div><p id="followupNote" class="note"></p>
 <p class="note">參考價、觸發價與失敗線為研究用途，非掛單建議。MA20/MA10正乖離上限8%/7%、停損8%、已知2R沿用；研究候選可等待觸發或回踩，未知壓力仍須人工確認。距離觸發／參考價限制為1 ATR與現價3%之較小者，屬未回測研究設定。分數不是勝率，不強迫湊滿10檔。</p></main><script>
 "use strict";
 const $=id=>document.getElementById(id),e=s=>String(s??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -35,8 +35,9 @@ function paint(p){
 function renderExecution(r){
  if(r?.status!=="exploratory"){
   $("executionSummary").textContent=r?.error||"尚未取得條件式模擬資料";
-  $("executionTypes").textContent="—";$("executionDays").textContent="—";$("executionLimits").textContent="";return;
+  $("executionTypes").textContent="—";$("executionDays").textContent="—";$("executionLimits").textContent="";$("followup").textContent="尚無資料";$("followupNote").textContent="";return;
  }
+ renderFollowup(r.followup);
  const label={v1:"V1｜交易機會",v2:"V2｜趨勢脈絡"};
  const tableHead="<tr><th>版本／型態</th><th>訊號</th><th>可估算成交</th><th>平均淨報酬</th><th>獲利比例</th><th>最差單筆</th></tr>";
  const cells=x=>"<td>"+e(x?.signals)+"</td><td>"+e(x?.resolved_trades)+"</td><td>"+pct(x?.mean_net_pct)+"</td><td>"+pct(x?.win_pct)+"</td><td>"+pct(x?.worst_pct)+"</td>";
@@ -49,6 +50,16 @@ function renderExecution(r){
  $("executionDays").innerHTML="<table><thead><tr><th>訊號日期</th><th>共同母體</th><th>共同合格</th><th>V1 成交／訊號</th><th>V1 淨報酬</th><th>V2 成交／訊號</th><th>V2 淨報酬</th></tr></thead><tbody>"+r.days.map(x=>"<tr><td>"+e(x.date)+"</td><td>"+e(x.eligible)+"</td><td>"+e(x.qualified)+"</td><td>"+e(x.v1.resolved_trades)+"/"+e(x.v1.signals)+"</td><td>"+pct(x.v1.mean_net_pct)+"</td><td>"+e(x.v2.resolved_trades)+"/"+e(x.v2.signals)+"</td><td>"+pct(x.v2.mean_net_pct)+"</td></tr>").join("")+"</tbody></table>";
  $("executionLimits").textContent="假設買賣手續費各 "+r.parameters.fee_pct+"%、賣出稅 "+r.parameters.tax_pct+"%、單邊滑價 "+r.parameters.slippage_pct+"%。"+r.limitations;
 }
+
+function renderFollowup(f){
+ if(!f?.groups){$("followup").textContent="尚未取得完整候選追蹤資料";return;}
+ const labels={all:"全部合格研究對象",v1_top:"V1 前10",v1_rest:"V1 其餘合格",v2_top:"V2 前10",v2_rest:"V2 其餘合格",risk_atr_lt_0_5:"風險 < 0.5 ATR",risk_atr_0_5_to_1:"風險 0.5～1 ATR",risk_atr_ge_1:"風險 ≥ 1 ATR"};
+ const keys=["all","v1_top","v1_rest","v2_top","v2_rest","risk_atr_lt_0_5","risk_atr_0_5_to_1","risk_atr_ge_1",...Object.keys(f.groups).filter(k=>k.startsWith("type:"))];
+ const cell=x=>"<td>"+e(x?.resolved_trades)+"/"+e(x?.signals)+"</td><td>"+pct(x?.conversion_pct)+"</td><td>"+pct(x?.mean_net_pct)+"</td><td>"+pct(x?.win_pct)+"</td>";
+ $("followup").innerHTML='<table><thead><tr><th rowspan="2">同一候選群組</th><th colspan="4">原凍結計畫</th><th colspan="4">逐日更新計畫</th></tr><tr>'+Array(2).fill("<th>可估算成交</th><th>轉換率</th><th>平均淨報酬</th><th>獲利比例</th>").join("")+'</tr></thead><tbody>'+keys.filter(k=>f.groups[k]).map(k=>"<tr><td>"+e(labels[k]||k.replace("type:",""))+"</td>"+cell(f.groups[k].frozen)+cell(f.groups[k].rolling)+"</tr>").join("")+"</tbody></table>";
+ $("followupNote").textContent="共同歷史訊號日 "+(f.days||[]).length+" 個。群組可重疊；風險/ATR分層只做診斷，不修改門檻。仍是歷史探索，非獨立樣本外驗證。";
+}
+
 $("rankMode").onchange=()=>{if(lastPayload)paint(lastPayload);};
 
 fetch("data/screener.json?v="+Date.now(),{cache:"no-store"}).then(r=>{if(!r.ok)throw Error("HTTP "+r.status);return r.json()}).then(paint).catch(x=>$("status").textContent="讀取失敗："+x.message);

@@ -745,7 +745,9 @@ def run():
                 execution = validation.replay(history, stocks, calendar, research_prefilter,
                                               research_liquidity, legacy_liquidity)
                 report["opportunity_lab"]["execution_replay"] = execution
-                print("Conditional replay "+json.dumps(execution, ensure_ascii=False), flush=True)
+                # Keep logs compact: daily full cohort comparison is in the JSON report.
+                print("Conditional replay "+json.dumps({k:v for k,v in execution.items() if k!="followup"}, ensure_ascii=False), flush=True)
+                print("Rolling followup "+json.dumps(execution.get("followup",{}).get("groups",{}), ensure_ascii=False), flush=True)
             except Exception as exc:
                 report["opportunity_lab"]["execution_replay"] = {"status":"error","error":str(exc)}
                 print("Conditional replay error "+str(exc), flush=True)
@@ -827,6 +829,8 @@ def self_test():
     assert opportunity_lab.self_test()
     import opportunity_validation
     assert opportunity_validation.self_test()
+    import opportunity_followup
+    assert opportunity_followup.self_test()
     history_self_test()
     assert set(evaluated["classic"]) == {"macd_flip", "bb_true_open", "ma20_rising"}
     assert evaluated["classic_match_count"] == sum(evaluated["classic"].values())
