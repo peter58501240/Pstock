@@ -12,9 +12,10 @@ from math import isfinite
 from history_integrity import valid_bar
 from trade_quality import atr14, overhead_resistance, confirmed_pivot_lows
 from opportunity_validation import (CONFIRM_DAYS, HOLD_DAYS, LOOK_FORWARD, SLIP,
-                                    simulate, simulate_exit, summarize)
+                                    simulate, simulate_exit, summarize, available_bar,
+                                    original_confirmed, confirm_later_close)
 
-VERSION = "rolling_followup_v1"
+VERSION = "rolling_followup_v2"
 
 
 def review(item, bars, touched=False):
@@ -39,11 +40,7 @@ def review(item, bars, touched=False):
     c=[float(b[4]) for b in bars]
     ma10,ma20=mean(c[-10:]),mean(c[-20:])
     vr=volume/max(1,mean(float(b[5]) for b in bars[-21:-1]))
-    if pullback:
-        confirmed=touched and close>=support and close>max(opened,c[-2])
-    else:
-        confirmed=close>trigger and close>max(opened,c[-2]) and vr>=p["volume_floor"]
-    if not confirmed or volume<700000 or volume*close<20000000:
+    if not confirm_later_close(p,pullback,touched,opened,close,c[-2],volume,vr):
         return None
     # A confirmed pivot since the original setup may tighten the stop,
     # never widen it. Pivot requires two completed newer bars. Only
@@ -78,7 +75,7 @@ def simulate_rolling(item,prior,future):
     If the setup remains intact, that day's close can generate a new
     conditional plan, with the same deadline and original invalidation.
     """
-    if len(prior)<70 or len(future)<LOOK_FORWARD or not all(valid_bar(b) for b in future):
+    if len(prior)<70:
         return {"status":"missing_data"}
     p=item.get("execution_plan") or {}
     try:
@@ -93,6 +90,8 @@ def simulate_rolling(item,prior,future):
     # step=0 is the original signal close; step=5 is final review close.
     for step in range(CONFIRM_DAYS+1):
         if step:
+            if not available_bar(future,step-1):
+                return {"status":"missing_data","review_counts":dict(seen)}
             b=future[step-1]
             if float(b[3])<=stop:
                 return {"status":"invalidated","review_counts":dict(seen)}
@@ -100,9 +99,25 @@ def simulate_rolling(item,prior,future):
             if item["state"]=="等待回踩" and float(b[3])<=ref and vr<=1:
                 touched=True
             bars.append(b)
-        if step==0 and not item.get("is_confirmed"):
-            continue
-        plan=review({**item,"elapsed":step},bars,touched)
+        if step==0:
+            if not original_confirmed(item):
+                continue
+            # The original close has already been evaluated by the detector.
+            # No extra bullish/volume condition or revised plan before new data.
+            target=p.get("target")
+            if target is None:
+                seen["unknown_target"]+=1
+                continue
+            try:
+                cap,target=float(p["ceiling"]),float(target)
+            except (KeyError,TypeError,ValueError):
+                return {"status":"invalid_plan","review_counts":dict(seen)}
+            if not stop<cap<target:
+                return {"status":"invalid_plan","review_counts":dict(seen)}
+            plan={"status":"ready","stop":stop,"floor":trigger,
+                  "cap":cap,"target":target,"pullback":False}
+        else:
+            plan=review({**item,"elapsed":step},bars,touched)
         if plan is None:
             seen["no_confirmation"]+=1
             continue
@@ -110,6 +125,8 @@ def simulate_rolling(item,prior,future):
             seen[plan["status"]]+=1
             continue
         # A close-confirmed plan can only be entered at the next open.
+        if not available_bar(future,step):
+            return {"status":"missing_data","review_counts":dict(seen)}
         entry_bar=future[step]
         op=float(entry_bar[1])
         entry=op*(1+SLIP)
@@ -199,6 +216,28 @@ def self_test():
     out=simulate_rolling(item,prior,future)
     assert out["status"]=="filled" and out["entry_delay"]==5,out
     assert out["review_counts"].get("open_over_cap",0)==1,out
+    after=[b[:] for b in future];after[-1]=None
+    assert simulate_rolling(item,prior,after)==out
+    before=[b[:] for b in future];before[4]=None
+    assert simulate_rolling(item,prior,before)["status"]=="missing_data"
+    # Codex reproduction: 0.4 relative volume but 800k shares on an already
+    # confirmed support retest. Both policies must accept the original plan.
+    quiet=[bar(i,100,101,99,100,2000000) for i in range(70)]
+    quiet[-1]=bar(69,100,103,99,102,800000)
+    initial={**item,"setup":"強勢支撐回踩","state":"確認待複核","is_confirmed":True}
+    f=[bar(70,102,104,101,103),bar(71,102,104,95,97)]
+    f += [bar(i,100,101,99,100) for i in range(72,85)]
+    frozen=simulate(initial,quiet,f)
+    rolling=simulate_rolling(initial,quiet,f)
+    assert frozen["status"]=="filled" and frozen["entry_delay"]==1 and frozen["exit_reason"]=="stop",frozen
+    assert {k:v for k,v in rolling.items() if k!="review_counts"}==frozen,rolling
+    assert rolling["review_counts"]=={}
+    f[-1]=None
+    assert simulate(initial,quiet,f)==frozen
+    assert simulate_rolling(initial,quiet,f)==rolling
+    assert simulate_rolling(initial,quiet,f[:2])==rolling
+    f[1]=None
+    assert simulate_rolling(initial,quiet,f)["status"]=="missing_data"
     bad=[b[:] for b in future];bad[2][3]=95
     assert simulate_rolling(item,prior,bad)["status"]=="invalidated"
     # Unknown target never becomes a fabricated numeric return.

@@ -10,7 +10,7 @@ from trade_quality import atr14, overhead_resistance
 from history_integrity import valid_bar
 from opportunity_validation import FEE, TAX, SLIP, summarize
 
-VERSION = "eod_swing_v1"
+VERSION = "eod_swing_v1_auditfix"
 HOLD = 10
 LIMIT = 10
 
@@ -114,7 +114,7 @@ def simulate(item,prior,future,require_known_2r, *, exit_on_ma10=True):
     """
     if not item["ready"]:
         return {"status":"waiting"}
-    if len(future)<HOLD+1 or not all(valid_bar(b) for b in future[:HOLD+1]):
+    if not future or not valid_bar(future[0]):
         return {"status":"missing_data"}
     op=float(future[0][1])
     entry=op*(1+SLIP)
@@ -131,6 +131,8 @@ def simulate(item,prior,future,require_known_2r, *, exit_on_ma10=True):
     exit_reason="time"
     exit_idx=HOLD
     for j in range(HOLD):
+        if j>=len(future) or not valid_bar(future[j]):
+            return {"status":"missing_data"}
         bar=future[j]
         close=float(bar[4])
         closes.append(close)
@@ -145,6 +147,8 @@ def simulate(item,prior,future,require_known_2r, *, exit_on_ma10=True):
             continue
         exit_idx=j+1
         break
+    if exit_idx>=len(future) or not valid_bar(future[exit_idx]):
+        return {"status":"missing_data"}
     bar=future[exit_idx]
     if float(bar[5])<=0 or float(bar[2])==float(bar[3]):
         return {"status":"uncertain_exit"}
@@ -218,6 +222,14 @@ def self_test():
     stop=[b[:] for b in f];stop[0][1:5]=[101,102,89,90];stop[1][1:5]=[88,91,87,89]
     out=simulate(item,prior,stop,False)
     assert out["exit_reason"]=="hard_loss_close" and out["return"]<-8 and out["holding_days"]==1,out
+    late=[b[:] for b in stop];late[-1]=None
+    for ma10 in (True,False):
+        baseline=simulate(item,prior,stop,False,exit_on_ma10=ma10)
+        assert simulate(item,prior,late,False,exit_on_ma10=ma10)==baseline
+        assert simulate(item,prior,stop[:2],False,exit_on_ma10=ma10)==baseline
+    late[1]=None
+    assert simulate(item,prior,late,False)["status"]=="missing_data"
+    assert simulate(item,prior,f[:-1],False)["status"]=="missing_data"
     target={**item,"target":115}
     assert simulate(target,prior,f,True)==simulate(target,prior,f,False)
     # MA10 breach without a structural or hard-loss breach is the only changed rule.

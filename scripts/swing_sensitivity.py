@@ -7,7 +7,7 @@ from statistics import mean, median
 from history_integrity import valid_bar
 from swing_benchmark import identify, simulate, HOLD, LIMIT
 
-VERSION = "swing_sensitivity_v2"
+VERSION = "swing_sensitivity_v3"
 WINDOW = 60
 ARMS = ("base","ret5","ret10","ret20")
 HORIZONS = (5,10,20)

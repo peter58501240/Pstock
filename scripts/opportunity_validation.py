@@ -12,7 +12,7 @@ from statistics import mean
 from history_integrity import valid_bar
 from opportunity_lab import select
 
-VERSION = "conditional_validation_v1"
+VERSION = "conditional_validation_v2"
 CONFIRM_DAYS = 5
 HOLD_DAYS = 10
 LOOK_FORWARD = CONFIRM_DAYS + HOLD_DAYS
@@ -44,6 +44,24 @@ def compare_ranks(inputs, qualified):
     return qualified[:LIMIT],v2[:LIMIT]
 
 
+def available_bar(future, idx):
+    """Check only a required session; never compress the calendar across gaps."""
+    return 0 <= idx < len(future) and valid_bar(future[idx])
+
+
+def original_confirmed(item):
+    return item.get("is_confirmed") is True and item.get("state") == "確認待複核"
+
+
+def confirm_later_close(p, pullback, touched, opened, close, prev, volume, vr):
+    """Identical post-signal confirmation and liquidity rules for both policies."""
+    bullish = close > max(opened, prev)
+    ok = (touched and close >= float(p["support"]) and bullish
+          if pullback else close > float(p["trigger"]) and bullish
+          and vr >= p["volume_floor"])
+    return ok and volume >= 700000 and volume * close >= 20000000
+
+
 def simulate(item, prior, future):
     """Frozen end-of-day plan; no fill just because an intraday low touched it.
 
@@ -57,7 +75,7 @@ def simulate(item, prior, future):
     p=item.get("execution_plan") or {}
     if p.get("target") is None:
         return {"status":"unknown_target"}
-    if len(prior)<20 or len(future)<LOOK_FORWARD or not all(valid_bar(b) for b in future):
+    if len(prior)<20:
         return {"status":"missing_data"}
     stop,support,trigger,reference,cap,target = (float(p[k]) for k in
         ("stop","support","trigger","reference","ceiling","target"))
@@ -65,26 +83,24 @@ def simulate(item, prior, future):
         return {"status":"invalid_plan"}
     state=item["state"]
     pullback=state=="等待回踩"
-    confirmed=item.get("is_confirmed") is True and state=="確認待複核"
+    confirmed=original_confirmed(item)
     when=-1 if confirmed else None
     touched=False
     volumes=[float(b[5]) for b in prior[-20:]]
     prev=float(prior[-1][4])
     if not confirmed:
-        for j,b in enumerate(future[:CONFIRM_DAYS]):
+        for j in range(CONFIRM_DAYS):
+            if not available_bar(future,j):
+                return {"status":"missing_data"}
+            b=future[j]
             o,h,l,c,v=map(float,b[1:])
             if l<=stop:
                 return {"status":"invalidated"}
             vr=v/max(1,mean(volumes[-20:]))
             if pullback and l<=reference and vr<=1:
                 touched=True
-            bullish=c>max(o,prev)
-            if pullback:
-                ok=touched and c>=support and bullish
-            else:
-                ok=c>trigger and bullish and vr>=p["volume_floor"]
             # Confirmation at close and daily liquidity, never buy on touch.
-            if ok and v>=700000 and v*c>=20000000:
+            if confirm_later_close(p,pullback,touched,o,c,prev,v,vr):
                 when=j
                 break
             volumes.append(v)
@@ -92,6 +108,8 @@ def simulate(item, prior, future):
         if when is None:
             return {"status":"no_confirmation"}
     idx=when+1
+    if not available_bar(future,idx):
+        return {"status":"missing_data"}
     entry_bar=future[idx]
     op=float(entry_bar[1])
     entry=op*(1+SLIP)
@@ -109,12 +127,16 @@ def simulate(item, prior, future):
 
 def simulate_exit(entry, stop, target, idx, future):
     """Shared V1/V2/V3 exit assumptions; preserve frozen baseline behavior."""
+    if not available_bar(future,idx):
+        return {"status":"missing_data"}
     entry_bar = future[idx]
     # No intraday sale on entry day; the first legal modeled exit is next open.
     forced_exit=float(entry_bar[3])<=stop
     price=None
     reason=None
     for j in range(idx+1,idx+HOLD_DAYS):
+        if not available_bar(future,j):
+            return {"status":"missing_data"}
         b=future[j]
         o,h,l,c,v=map(float,b[1:])
         # Locked or untraded daily bars make execution unknowable. Exclude
@@ -228,7 +250,7 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
                        for key,groups in types.items()},
             "parameters":{"confirm_days":CONFIRM_DAYS,"holding_days":HOLD_DAYS,
                           "fee_pct":FEE*100,"tax_pct":TAX*100,"slippage_pct":SLIP*100},
-            "limitations":"現存股票與歷史快取，非完整歷史母體；除權息、停牌、漲跌停排隊、最低手續費及成交量限制未完整模擬。日K無法證明實際成交；不確定成交另列。各訊號等額、可重複股票，非投資組合績效；未作樣本外驗證。"}
+            "limitations":"現存股票與歷史快取，非完整歷史母體；除權息、停牌、漲跌停排隊、最低手續費及成交量限制未完整模擬。日K無法證明實際成交；不確定成交另列。僅逐日驗證至交易完成，退出後缺漏不剔除已完成交易。各訊號等額、可重複股票，非投資組合績效；未作樣本外驗證。"}
 
 
 def self_test():
@@ -259,9 +281,18 @@ def self_test():
     assert simulate(item,prior,day0)["exit_reason"]=="entry_day_stop"
     no=[bar(i,100,101,99,100) for i in range(20,35)]
     assert simulate(item,prior,no)["status"]=="no_confirmation"
-    missing=[b[:] for b in future]
-    missing[4]=None
+    # A completed exit is independent of all later data, including truncation.
+    missing=[b[:] for b in both]
+    missing[14]=None
+    stopped=simulate(item,prior,both)
+    assert stopped["status"]=="filled" and stopped["return"]<0
+    assert simulate(item,prior,missing)==stopped
+    assert simulate(item,prior,both[:3])==stopped
+    missing[2]=None
     assert simulate(item,prior,missing)["status"]=="missing_data"
+    assert simulate(item,prior,future[:1])["status"]=="missing_data"
+    assert simulate(item,prior,no[:4])["status"]=="missing_data"
+    assert simulate(item,prior,no[:5])["status"]=="no_confirmation"
     unknown={**item,"execution_plan":{**p,"target":None}}
     assert simulate(unknown,prior,future)["status"]=="unknown_target"
     pull={**item,"state":"等待回踩","execution_plan":{**p,"reference":100}}
