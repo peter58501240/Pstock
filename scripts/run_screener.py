@@ -430,6 +430,34 @@ def adjusted_signal_bars(bars, basis):
     return adjusted, "ready"
 
 
+def official_action_date(value):
+    """Parse ROC and Gregorian dates without guessing from concatenated digits."""
+    from datetime import date
+    raw=str(value).strip()
+    m=re.fullmatch(r"(\d{2,4})[年/.-](\d{1,2})[月/.-](\d{1,2})日?",raw)
+    if m:
+        y,mo,d=map(int,m.groups())
+    elif re.fullmatch(r"\d{7,8}",raw):
+        y,mo,d=int(raw[:-4]),int(raw[-4:-2]),int(raw[-2:])
+    else:
+        return None
+    try:
+        return date(y+1911 if y<1911 else y,mo,d).isoformat()
+    except ValueError:
+        return None
+
+
+def official_action_request(market, begin, finish):
+    """TWSE and TPEx use distinct start-date query keys."""
+    if market=="上市":
+        return ("https://www.twse.com.tw/exchangeReport/TWT49U",
+                {"strDate":begin.strftime("%Y%m%d"),"endDate":finish.strftime("%Y%m%d"),"response":"json"})
+    if market=="上櫃":
+        return ("https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ",
+                {"startDate":begin.strftime("%Y/%m/%d"),"endDate":finish.strftime("%Y/%m/%d"),"response":"json"})
+    raise ValueError("unsupported exchange")
+
+
 def parse_official_actions(payload, first, last):
     """Normalize official ex-right/dividend calculation tables by named columns.
     A successful HTTP response is not proof of requested dates or coverage.
@@ -460,13 +488,7 @@ def parse_official_actions(payload, first, last):
             if not isinstance(row,list) or len(row) <= max(indices):
                 raise ValueError("malformed official action row")
             d, code, before, reference, kind = [row[i] for i in indices]
-            day=iso_date(d)
-            if day is None:
-                # TWSE tables also use ROC 年月日 labels.
-                m=re.fullmatch(r"\s*(\d{2,4})年(\d{1,2})月(\d{1,2})日\s*",str(d))
-                if m:
-                    y,mo,da=map(int,m.groups())
-                    day=f"{y+1911 if y<1911 else y:04d}-{mo:02d}-{da:02d}"
+            day=official_action_date(d)
             if day is None or not first <= day <= last:
                 raise ValueError("official action date outside request")
             code=str(code).strip()
@@ -486,20 +508,16 @@ def parse_official_actions(payload, first, last):
 def fetch_official_actions(first,last):
     """Read official public historical tables, bounded quarterly-size requests."""
     results, sources = {}, {}
-    for market, endpoint in (
-        ("上市","https://www.twse.com.tw/rwd/zh/exRight/TWT49U"),
-        ("上櫃","https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ"),
-    ):
+    for market in ("上市","上櫃"):
         data, errors, windows = {}, [], 0
         begin=datetime.fromisoformat(first).date()
         end=datetime.fromisoformat(last).date()
         while begin <= end:
             finish=min(end,begin+timedelta(days=89))
-            fmt="%Y%m%d" if market=="上市" else "%Y/%m/%d"
-            params=urlencode({"startDate":begin.strftime(fmt),"endDate":finish.strftime(fmt),"response":"json"})
+            endpoint, params=official_action_request(market,begin,finish)
             try:
-                rows=parse_official_actions(get_json(endpoint+"?"+params,attempts=1,timeout=12),
-                                            begin.isoformat(),finish.isoformat())
+                payload=get_json(endpoint+"?"+urlencode(params),attempts=1,timeout=12)
+                rows=parse_official_actions(payload,begin.isoformat(),finish.isoformat())
                 data.update(rows)
                 windows+=1
             except Exception as exc:
@@ -1313,6 +1331,13 @@ def self_test():
     assert adjusted_signal_bars(raw,(factors,{"2026-07-02"},True))[1]=="split_reconciliation_required"
     assert adjusted_signal_bars(raw,({**factors,"2026-07-02":(91,1)},set(),True))[1]=="quote_mismatch"
     assert adjusted_signal_bars(raw,({"2026-07-02":(92,1)},set(),True))[1]=="adjustment_gap"
+    assert official_action_date("115/7/2")=="2026-07-02"
+    assert official_action_date("115年12月1日")=="2026-12-01"
+    assert official_action_date("2026/7/2")=="2026-07-02"
+    assert official_action_date("115/2/30") is None
+    request_day=datetime(2026,7,2).date()
+    assert official_action_request("上市",request_day,request_day)[1]["strDate"]=="20260702"
+    assert official_action_request("上櫃",request_day,request_day)[1]["startDate"]=="2026/07/02"
     official_fixture={"stat":"OK","fields":["資料日期","股票代號","除權息前收盤價","除權息參考價","權/息"],
                       "data":[["115年7月2日","2330","100","92","息"]]}
     official_rows=parse_official_actions(official_fixture,"2026-07-01","2026-07-02")
