@@ -312,12 +312,12 @@ def cache_write(history, refresh_cursor):
     tmp.replace(CACHE_PATH)
 
 
-def fetch_yahoo(stock):
+def fetch_yahoo(stock, price_basis=None):
     code, market = stock["code"], stock["market"]
     suffix = "TW" if market == "上市" else "TWO"
     now = int(time.time())
     qs = urlencode({"period1": now - 440 * 86400, "period2": now + 86400,
-                    "interval": "1d", "events": "history", "includeAdjustedClose": "false"})
+                    "interval": "1d", "events": "div,splits", "includeAdjustedClose": "true" if price_basis is not None else "false"})
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{code}.{suffix}?{qs}"
     j = get_json(url, attempts=1, timeout=18)
     result = ((j.get("chart") or {}).get("result") or [None])[0]
@@ -325,6 +325,8 @@ def fetch_yahoo(stock):
         raise ValueError("Yahoo 沒有日 K 資料")
     timestamps = result.get("timestamp") or []
     quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+    adj = ((result.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose") or []
+    factors = {}
     bars = []
     for i, stamp in enumerate(timestamps):
         try:
@@ -336,13 +338,77 @@ def fetch_yahoo(stock):
                 continue
             day = datetime.fromtimestamp(stamp, TZ).date().isoformat()
             bars.append([day, round(o, 4), round(h, 4), round(lo, 4), round(c, 4), int(volume or 0)])
+            if price_basis is not None and i < len(adj):
+                adjusted = num(adj[i])
+                if adjusted is not None and adjusted > 0:
+                    factors[day] = (c, adjusted / c)
         except (IndexError, TypeError, ValueError):
             continue
     # A recently listed stock can have a perfectly valid short history.
     # Retain it and let later official daily bars accumulate until MIN_BARS.
     if len(bars) < 2:
         raise ValueError(f"有效日 K 僅 {len(bars)} 根，無法建立歷史序列")
+    if price_basis is not None:
+        split_dates = set()
+        split_valid = True
+        splits = (result.get("events") or {}).get("splits") or {}
+        if not isinstance(splits, dict):
+            split_valid = False
+        else:
+            for event in splits.values():
+                try:
+                    split_dates.add(datetime.fromtimestamp(event["date"], TZ).date().isoformat())
+                except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                    split_valid = False
+        price_basis[code] = (factors, split_dates, split_valid)
     return bars[-260:]
+
+
+def adjusted_signal_bars(bars, basis):
+    """Read-only signal-day OHLC view; current official prices and volume stay intact.
+
+    Require a complete aligned adjustment series through the verified signal day.
+    Yahoo quotes may already be split-adjusted; split windows are not certified
+    without official corporate-action reconciliation. Never guess missing factors.
+    """
+    if not bars or not basis:
+        return None, "adjustment_unavailable"
+    factors, split_dates, split_valid = basis
+    first, last = bars[0][0], bars[-1][0]
+    if not split_valid or any(first <= d <= last for d in split_dates):
+        return None, "split_reconciliation_required"
+    if last not in factors:
+        return None, "adjustment_stale"
+    anchor = factors[last][1]
+    if not math.isfinite(anchor) or anchor <= 0:
+        return None, "adjustment_invalid"
+    adjusted = []
+    for d, o, h, lo, c, v in bars:
+        pair = factors.get(d)
+        if pair is None:
+            return None, "adjustment_gap"
+        quote, factor = pair
+        if not math.isfinite(factor) or factor <= 0 or not math.isclose(c, quote, rel_tol=1e-5, abs_tol=.001):
+            return None, "quote_mismatch"
+        k = factor / anchor
+        if not math.isfinite(k) or k <= 0:
+            return None, "adjustment_invalid"
+        adjusted.append([d, o*k, h*k, lo*k, c*k, v])
+    return adjusted, "ready"
+
+
+def compare_signal_basis(stock, raw, adjusted, legacy_ok):
+    """Same production definitions, paired inputs; diagnostic only."""
+    a = evaluate(stock, raw, include_unclassified=True)
+    b = evaluate(stock, adjusted, include_unclassified=True)
+    if not a or not b:
+        return None
+    def snapshot(item):
+        return {"group": item["group"], "entry_pool": entry_pool(item)[0],
+                "classic": bool(item["classic_all_match"]), "ma20_distance": item["dist_ma20"],
+                "ret20": item["ret20"]}
+    return {"code":stock["code"], "name":stock["name"], "legacy_liquid":legacy_ok,
+            "raw":snapshot(a), "adjusted":snapshot(b)}
 
 
 def upsert_bar(bars, stock):
@@ -726,8 +792,11 @@ def run():
         report["cache_updated_all_stocks"] = update_cached_official_quotes(
             history, stocks)
 
+        # Collect adjustment factors in the same requests. The raw cache and
+        # historical replay remain unchanged until official action/return validation.
+        price_basis = {}
         refreshed, failures, attempted, next_cursor = refresh_prices(
-            eligible, history, fetch_yahoo, MAX_BOOTSTRAP,
+            eligible, history, lambda stock: fetch_yahoo(stock, price_basis), MAX_BOOTSTRAP,
             cursor=refresh_cursor, workers=4)
         report["history_refresh"] = {
             "attempted": attempted, "success": len(refreshed),
@@ -747,6 +816,10 @@ def run():
 
         items = []
         lab_inputs = []
+        basis_raw_inputs, basis_adjusted_inputs = [], []
+        basis_counts = {}
+        basis_changes = []
+        basis_metrics = {"group_changed":0,"entry_pool_changed":0,"classic_changed":0,"ma20_distance_changed":0}
         originals = []
         market_returns = []
         legacy_returns = []
@@ -788,6 +861,22 @@ def run():
                 continue
             report["research_liquid"] += 1
             lab_inputs.append((stock, continuous))
+            adjusted, basis_status = adjusted_signal_bars(continuous, price_basis.get(code))
+            basis_counts[basis_status] = basis_counts.get(basis_status, 0) + 1
+            if adjusted is not None:
+                basis_raw_inputs.append((stock, continuous))
+                basis_adjusted_inputs.append((stock, adjusted))
+                paired = compare_signal_basis(stock, continuous, adjusted, legacy_ok)
+                if paired:
+                    a, b = paired["raw"], paired["adjusted"]
+                    differences = {"group_changed": a["group"] != b["group"],
+                                   "entry_pool_changed": a["entry_pool"] != b["entry_pool"],
+                                   "classic_changed": legacy_ok and a["classic"] != b["classic"],
+                                   "ma20_distance_changed": abs(a["ma20_distance"]-b["ma20_distance"]) >= .1}
+                    for key, changed in differences.items():
+                        basis_metrics[key] += int(changed)
+                    if any(differences.values()):
+                        basis_changes.append(paired)
             ret = (float(continuous[-1][4])/float(continuous[-21][4])-1)*100
             market_returns.append(ret)
             if legacy_ok:
@@ -799,6 +888,11 @@ def run():
             if evaluated and (evaluated["group"] == "A" or legacy_ok):
                 items.append(evaluated)
         cache_write(history, next_cursor)
+        report["price_basis_audit"] = {"version":"paired_signal_basis_v1", "production_basis":"raw",
+            "historical_replay_basis":"raw", "scope":"same-day liquid candidates with matching complete Yahoo factors",
+            "status_counts":basis_counts, "paired":len(basis_adjusted_inputs),
+            "comparisons":basis_metrics, "examples":sorted(basis_changes,key=lambda x: -abs(x["raw"]["ma20_distance"]-x["adjusted"]["ma20_distance"]))[:20],
+            "limitations":"Yahoo 還原因子僅供研究；分割／減資及官方除權息資料尚未完整核對，不改正式名單與原始回測。"}
         report["scanned"] = report["research_liquid"]
         report["classic_total"] = len(originals)
         report["classic_candidates"] = rank_candidates(originals, legacy_returns, mode="original")
@@ -864,6 +958,18 @@ def run():
         try:
             import swing_benchmark as swing
             swing_rows = swing.select(lab_inputs)
+            # Same verified cohort for both arms: compare today’s default EOD list.
+            try:
+                raw_rows = swing.select(basis_raw_inputs)
+                adj_rows = swing.select(basis_adjusted_inputs)
+                raw_top = [x["code"] for x in raw_rows[:10]]
+                adj_top = [x["code"] for x in adj_rows[:10]]
+                report["price_basis_audit"]["swing"] = {"raw_qualified":len(raw_rows), "adjusted_qualified":len(adj_rows),
+                    "raw_confirmed":sum(x["ready"] for x in raw_rows), "adjusted_confirmed":sum(x["ready"] for x in adj_rows),
+                    "raw_top10":raw_top,"adjusted_top10":adj_top,"overlap":len(set(raw_top)&set(adj_top))}
+            except Exception as exc:
+                report["price_basis_audit"]["swing"] = {"error":str(exc)}
+            print("Price basis audit "+json.dumps(report["price_basis_audit"],ensure_ascii=False),flush=True)
             benchmark = {
                 "version": swing.VERSION, "status": "ready",
                 "evaluated": len(lab_inputs), "qualified": len(swing_rows),
@@ -995,6 +1101,17 @@ def self_test():
     finally:
         globals()["get_json"] = original_get_json
     assert len(short) == 50
+    # Corporate action fixture: raw 100 -> 92, adjusted 92 -> 92;
+    # anchor to verified official latest OHLC, preserve shares and raw source.
+    raw = [["2026-07-01",99,101,98,100,1000],["2026-07-02",92,93,91,92,2000]]
+    factors = {"2026-07-01":(100,.92),"2026-07-02":(92,1.)}
+    corrected, status = adjusted_signal_bars(raw,(factors,set(),True))
+    assert status == "ready" and abs(corrected[0][4]-92)<1e-9
+    assert corrected[-1] == raw[-1] and corrected[0][5] == raw[0][5] and raw[0][4] == 100
+    assert adjusted_signal_bars(raw,({"2026-07-01":(100,.92)},set(),True))[1]=="adjustment_stale"
+    assert adjusted_signal_bars(raw,(factors,{"2026-07-02"},True))[1]=="split_reconciliation_required"
+    assert adjusted_signal_bars(raw,({**factors,"2026-07-02":(91,1)},set(),True))[1]=="quote_mismatch"
+    assert adjusted_signal_bars(raw,({"2026-07-02":(92,1)},set(),True))[1]=="adjustment_gap"
     assert evaluate({"code": "3718", "date": short[-1][0], "name": "測試"}, short) is None
     print("SELF TEST PASS")
 
