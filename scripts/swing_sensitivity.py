@@ -7,7 +7,7 @@ from statistics import mean, median
 from history_integrity import valid_bar
 from swing_benchmark import identify, simulate, HOLD, LIMIT
 
-VERSION = "swing_sensitivity_v3"
+VERSION = "swing_sensitivity_v4"
 WINDOW = 60
 ARMS = ("base","ret5","ret10","ret20")
 HORIZONS = (5,10,20)
@@ -41,7 +41,16 @@ def summarize(records):
     # the best single stock. This exposes dependence on one market episode.
     best = max(by_day,key=lambda k:sum(by_day[k])) if by_day else None
     rest = [x["return"] for x in fills if x["signal_date"]!=best]
+    pending=[x for x in records if x["status"]!="filled" and x.get("entered")]
+    marked=[x["mark_net_pct"] for x in pending if x.get("mark_net_pct") is not None]
+    delayed=[x for x in fills if x.get("blocked_exit_days",0)>0]
+    # A mark is not a realized sale. Report open exposure separately; do not
+    # silently assume a zero return for an entered but unresolved position.
     return {"signals":len(records),"trades":len(v),
+            "entered":len(v)+len(pending),"pending_exits":len(pending),
+            "delayed_exits":len(delayed),
+            "worst_pending_mark_pct":round(min(marked),3) if marked else None,
+            "pending_mark_count":len(marked),
             "mean":round(mean(v),3) if v else None,
             "median":round(median(v),3) if v else None,
             "win_pct":round(100*sum(x>0 for x in v)/len(v),2) if v else None,
@@ -145,7 +154,7 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
             "data_quality":{"zero_coverage_dates":[x["date"] for x in daily if x["eligible"]==0],
                             "valid_signal_days":sum(x["eligible"]>0 for x in daily)},
             "exit_comparison":exits,
-            "limits":"近60個可完整觀察後續行情的連續訊號日；相同型態、進場與MA10/結構/8%退出，5/10/20日版本僅加20分相對排名。強弱以當日符合流動性母體站上MA20比例（低於40%／高於60%）分類，非大盤指數。前後段僅時間切片，非真正樣本外。現存母體、除權息與流動性限制、重疊訊號仍可能偏誤；冷卻組僅檢查重複股票，非組合回測。無法估算成交另列，不當零報酬。未選定最佳參數。退出比較只改MA10收盤退出是否啟用；兩版均保留結構、8%收盤及10日持有上限，次日開盤執行。比較只屬歷史研究，可能出現超過8%的虧損。"}
+            "limits":"近60個可完整觀察後續行情的連續訊號日；相同型態、進場與MA10/結構/8%退出，5/10/20日版本僅加20分相對排名。強弱以當日符合流動性母體站上MA20比例（低於40%／高於60%）分類，非大盤指數。前後段僅時間切片，非真正樣本外。現存母體、除權息與流動性限制、重疊訊號仍可能偏誤；冷卻組僅檢查重複股票，非組合回測。無法估算成交另列，不當零報酬；已進場未退出另列筆數及最後可見持倉估值，非實現報酬；無量／單一價退出日以保守延後成交情境模擬。未選定最佳參數。退出比較只改MA10收盤退出是否啟用；兩版均保留結構、8%收盤及10日持有上限，次日開盤執行。比較只屬歷史研究，可能出現超過8%的虧損。"}
 
 def self_test():
     d={n:[-.1,0,.1] for n in HORIZONS}
@@ -158,4 +167,7 @@ def self_test():
     s=summarize([{"status":"filled","return":10,"signal_date":"a"},{"status":"filled","return":-2,"signal_date":"b"},{"status":"waiting","signal_date":"b"}])
     assert s["signals"]==3 and s["trades"]==2 and s["mean"]==4 and s["without_best_day"]==-2
     assert summarize([])["mean"] is None
+    exposure=summarize([{"status":"filled","return":-20,"signal_date":"a","blocked_exit_days":2},{"status":"uncertain_exit","entered":True,"mark_net_pct":-30,"signal_date":"b"},{"status":"waiting","signal_date":"c"}])
+    assert exposure["entered"]==2 and exposure["pending_exits"]==1 and exposure["delayed_exits"]==1
+    assert exposure["worst_pending_mark_pct"]==-30 and exposure["mean"]==-20
     return True
