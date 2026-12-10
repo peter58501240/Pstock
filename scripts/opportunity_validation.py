@@ -12,7 +12,7 @@ from statistics import mean
 from history_integrity import valid_bar
 from opportunity_lab import select
 
-VERSION = "conditional_validation_v2"
+VERSION = "conditional_validation_v3_exit_audit"
 CONFIRM_DAYS = 5
 HOLD_DAYS = 10
 LOOK_FORWARD = CONFIRM_DAYS + HOLD_DAYS
@@ -126,51 +126,75 @@ def simulate(item, prior, future):
 
 
 def simulate_exit(entry, stop, target, idx, future):
-    """Shared V1/V2/V3 exit assumptions; preserve frozen baseline behavior."""
+    """Shared frozen/rolling exit model, with explicit open exposure.
+
+    Ordinary sessions retain the historical intraday stop-first assumptions.
+    On a one-price or no-volume session, conservatively assume an exit order
+    cannot execute. If triggered, carry it to the next observable open.
+    Never bridge missing data or report a mark as a realized sale.
+    """
     if not available_bar(future,idx):
         return {"status":"missing_data"}
-    entry_bar = future[idx]
-    # No intraday sale on entry day; the first legal modeled exit is next open.
+    entry_bar=future[idx]
     forced_exit=float(entry_bar[3])<=stop
-    price=None
-    reason=None
-    for j in range(idx+1,idx+HOLD_DAYS):
+    deadline=idx+HOLD_DAYS-1
+    last_mark=float(entry_bar[4])
+    pending_reason="entry_day_stop" if forced_exit else None
+    blocked=0
+    def unresolved(status):
+        return {"status":status,"entered":True,"entry":entry,"entry_delay":idx+1,
+                "exit_reason":pending_reason,"blocked_exit_days":blocked,
+                "mark_price":last_mark,
+                "mark_net_pct":(last_mark*(1-FEE-TAX)/(entry*(1+FEE))-1)*100}
+    for j in range(idx+1,len(future)):
         if not available_bar(future,j):
-            return {"status":"missing_data"}
-        b=future[j]
-        o,h,l,c,v=map(float,b[1:])
-        # Locked or untraded daily bars make execution unknowable. Exclude
-        # from numerical returns and explicitly count this uncertainty.
-        if v<=0 or h==l:
-            return {"status":"uncertain_exit"}
-        if forced_exit or o<=stop:
-            price=o
-            reason="entry_day_stop" if forced_exit else "gap_stop"
+            return unresolved("missing_data")
+        o,h,l,c,v=map(float,future[j][1:])
+        tradable=v>0 and h>l
+        # Once an exit is due, it remains due. A favorable target gap
+        # still uses the conservative target cap from the original model.
+        if pending_reason:
+            reason=pending_reason
+            price=min(o,target) if reason=="target" else o
+        elif o<=stop:
+            reason,price="gap_stop",o
         elif l<=stop:
-            price=stop
-            reason="stop"
+            reason,price="stop",stop
         elif h>=target:
-            price=target
-            reason="target"
-        elif j==idx+HOLD_DAYS-1:
-            price=c
-            reason="time"
-        if price is not None:
-            break
-    if price is None:
-        return {"status":"missing_data"}
-    exit_price=price*(1-SLIP)
-    net=(exit_price*(1-FEE-TAX)/(entry*(1+FEE))-1)*100
-    return {"status":"filled","return":net,"exit_reason":reason,
-            "entry_delay":idx+1,"entry":entry,"exit":exit_price,
-            "holding_days":j-idx+1}
+            reason,price="target",target
+        elif j>=deadline:
+            reason,price="time",c
+        else:
+            last_mark=c
+            continue
+        if not tradable:
+            if not pending_reason:
+                pending_reason=reason
+            blocked+=1
+            last_mark=c
+            continue
+        exit_price=price*(1-SLIP)
+        net=(exit_price*(1-FEE-TAX)/(entry*(1+FEE))-1)*100
+        return {"status":"filled","return":net,"exit_reason":reason,
+                "entry_delay":idx+1,"entry":entry,"exit":exit_price,
+                "holding_days":j-idx+1,"entered":True,"blocked_exit_days":blocked}
+    return unresolved("uncertain_exit" if blocked else "missing_data")
 
 
 def summarize(records):
     counts=Counter(x["status"] for x in records)
     fills=[x for x in records if x["status"]=="filled"]
     values=[x["return"] for x in fills]
+    pending=[x for x in records if x["status"]!="filled" and x.get("entered")]
+    marked=[x["mark_net_pct"] for x in pending if x.get("mark_net_pct") is not None]
+    entered=len(fills)+len(pending)
     return {"signals":len(records),"resolved_trades":len(fills),
+            "entered":entered,"pending_exits":len(pending),
+            "entry_conversion_pct":round(100*entered/len(records),2) if records else None,
+            "resolved_conversion_pct":round(100*len(fills)/len(records),2) if records else None,
+            "delayed_exits":sum(x.get("blocked_exit_days",0)>0 for x in fills),
+            "pending_mark_count":len(marked),
+            "worst_pending_mark_pct":round(min(marked),3) if marked else None,
             "status_counts":dict(counts),
             "mean_net_pct":round(mean(values),3) if values else None,
             "win_pct":round(sum(v>0 for v in values)/len(values)*100,2) if values else None,
@@ -250,7 +274,7 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
                        for key,groups in types.items()},
             "parameters":{"confirm_days":CONFIRM_DAYS,"holding_days":HOLD_DAYS,
                           "fee_pct":FEE*100,"tax_pct":TAX*100,"slippage_pct":SLIP*100},
-            "limitations":"現存股票與歷史快取，非完整歷史母體；除權息、停牌、漲跌停排隊、最低手續費及成交量限制未完整模擬。日K無法證明實際成交；不確定成交另列。僅逐日驗證至交易完成，退出後缺漏不剔除已完成交易。各訊號等額、可重複股票，非投資組合績效；未作樣本外驗證。"}
+            "limitations":"現存股票與歷史快取，非完整歷史母體；除權息、停牌、漲跌停排隊、最低手續費及成交量限制未完整模擬。日K無法證明實際成交；不確定進場另列；已進場後無量或單一價的退出日保守延後，資料中斷或觀察窗口結束仍未退出另列持倉估值，非實現報酬。僅逐日驗證至交易完成，退出後缺漏不剔除已完成交易。各訊號等額、可重複股票，非投資組合績效；未作樣本外驗證。"}
 
 
 def self_test():
@@ -289,8 +313,27 @@ def self_test():
     assert simulate(item,prior,missing)==stopped
     assert simulate(item,prior,both[:3])==stopped
     missing[2]=None
-    assert simulate(item,prior,missing)["status"]=="missing_data"
+    unresolved=simulate(item,prior,missing)
+    assert unresolved["status"]=="missing_data" and unresolved["entered"] and "return" not in unresolved
     assert simulate(item,prior,future[:1])["status"]=="missing_data"
+    # Two blocked stop sessions, then a tradable open; no invented fills.
+    locked=[b[:] for b in future]
+    locked[2][1:]=[92,92,92,92,0]
+    locked[3][1:]=[83,83,83,83,1000]
+    locked[4][1:]=[75,78,74,76,1000000]
+    delayed=simulate(item,prior,locked)
+    assert delayed["status"]=="filled" and delayed["blocked_exit_days"]==2 and delayed["exit"]<76,delayed
+    pending=simulate(item,prior,locked[:4])
+    assert pending["status"]=="uncertain_exit" and pending["entered"] and pending["mark_net_pct"]<-18,pending
+    stats=summarize([delayed,pending,{"status":"no_confirmation"}])
+    assert stats["entered"]==2 and stats["resolved_trades"]==1 and stats["pending_exits"]==1 and stats["delayed_exits"]==1
+    assert stats["mean_net_pct"]==round(delayed["return"],3)
+    assert stats["worst_pending_mark_pct"]==round(pending["mark_net_pct"],3)
+    # A locked session without a triggered exit need not terminate the trade.
+    quiet=[b[:] for b in future]
+    quiet[2][1:]=[105,105,105,105,1000]
+    assert simulate(item,prior,quiet)["exit_reason"]=="target"
+    assert simulate(item,prior,quiet)["blocked_exit_days"]==0
     assert simulate(item,prior,no[:4])["status"]=="missing_data"
     assert simulate(item,prior,no[:5])["status"]=="no_confirmation"
     unknown={**item,"execution_plan":{**p,"target":None}}
