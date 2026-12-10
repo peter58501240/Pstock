@@ -450,8 +450,8 @@ def official_action_date(value):
 def official_action_request(market, begin, finish):
     """TWSE and TPEx use distinct start-date query keys."""
     if market=="上市":
-        return ("https://www.twse.com.tw/exchangeReport/TWT49U",
-                {"strDate":begin.strftime("%Y%m%d"),"endDate":finish.strftime("%Y%m%d"),"response":"json"})
+        return ("https://www.twse.com.tw/rwd/zh/exRight/TWT49U",
+                {"startDate":begin.strftime("%Y%m%d"),"endDate":finish.strftime("%Y%m%d"),"response":"json"})
     if market=="上櫃":
         return ("https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ",
                 {"startDate":begin.strftime("%Y/%m/%d"),"endDate":finish.strftime("%Y/%m/%d"),"response":"json"})
@@ -463,19 +463,23 @@ def parse_official_actions(payload, first, last):
     A successful HTTP response is not proof of requested dates or coverage.
     Only positive event matches are used; absence is never certification.
     """
-    if not isinstance(payload, dict) or str(payload.get("stat","")).lower() != "ok":
-        raise ValueError("official action response not OK")
+    if not isinstance(payload, dict):
+        raise ValueError("official action response is not an object")
+    if str(payload.get("stat","")).strip().lower() != "ok":
+        raise ValueError("official action response not OK: "+str(payload.get("stat", "<missing stat>"))[:160])
     tables = payload.get("tables") or [payload]
     results = {}
     parsed_table = False
+    seen_headers = []
     for table in tables:
         fields = [re.sub(r"\s+", "", str(x)) for x in table.get("fields", [])]
+        seen_headers.extend(fields)
         aliases = [
             ("資料日期","日期","除權息日期","除權除息日期","除權息日"),
             ("股票代號","證券代號","代號"),
             ("除權息前收盤價","除權息前收盤價格","除權除息前收盤價"),
             ("除權息參考價","除權息參考價格","除權除息參考價"),
-            ("權/息","權息","權／息","除權息別"),
+            ("權/息","權息","權／息","除權息別","權息別","除權除息別"),
         ]
         indices = [next((fields.index(x) for x in choices if x in fields), None) for choices in aliases]
         if any(i is None for i in indices):
@@ -496,12 +500,16 @@ def parse_official_actions(payload, first, last):
                 continue
             prev, ref=num(before),num(reference)
             key=(code,day)
-            record={"date":day,"code":code,"previous_close":prev,"reference_price":ref,"kind":str(kind).strip()}
+            raw_kind=re.sub(r"\s+", "", str(kind))
+            # Exact allow-list, never infer a cash dividend from a mixed event.
+            cash_only=raw_kind in ("息","除息","現金股利","除息(現金股利)","除息（現金股利）")
+            record={"date":day,"code":code,"previous_close":prev,"reference_price":ref,
+                    "kind":"息" if cash_only else raw_kind,"raw_kind":raw_kind}
             if key in results and results[key] != record:
                 raise ValueError("conflicting official action records")
             results[key]=record
     if not parsed_table:
-        raise ValueError("official action table headers not recognized")
+        raise ValueError("official action table headers not recognized: "+repr(seen_headers)[:300])
     return results
 
 
@@ -523,8 +531,16 @@ def fetch_official_actions(first,last):
             except Exception as exc:
                 errors.append({"start":begin.isoformat(),"end":finish.isoformat(),"error":str(exc)[:160]})
             begin=finish+timedelta(days=1)
+            # Avoid bursts against the public TWSE service; no parallel calls.
+            if market=="上市" and begin<=end:
+                time.sleep(2)
         results[market]=data
-        sources[market]={"endpoint":endpoint,"parsed_windows":windows,"rows":len(data),"errors":errors}
+        raw_kinds={}
+        for event in data.values():
+            kind=event["raw_kind"]
+            raw_kinds[kind]=raw_kinds.get(kind,0)+1
+        sources[market]={"endpoint":endpoint,"parsed_windows":windows,"rows":len(data),
+                         "raw_kind_counts":raw_kinds,"errors":errors}
     return results,sources
 
 
@@ -549,6 +565,8 @@ def verify_action_factors(stock,bars,basis,official):
         if event is None and (ratio is None or abs(ratio-1)<.001):
             continue
         result={"code":code,"date":today[0],"market":market,"yahoo_factor":round(ratio,6) if ratio is not None else None}
+        if event is not None:
+            result["official_kind"]=event["raw_kind"]
         if event is None:
             result["status"]="official_event_unmatched"
         elif event["kind"] != "息":
@@ -1336,12 +1354,18 @@ def self_test():
     assert official_action_date("2026/7/2")=="2026-07-02"
     assert official_action_date("115/2/30") is None
     request_day=datetime(2026,7,2).date()
-    assert official_action_request("上市",request_day,request_day)[1]["strDate"]=="20260702"
+    assert official_action_request("上市",request_day,request_day)[1]["startDate"]=="20260702"
+    assert "/rwd/zh/exRight/" in official_action_request("上市",request_day,request_day)[0]
     assert official_action_request("上櫃",request_day,request_day)[1]["startDate"]=="2026/07/02"
     official_fixture={"stat":"OK","fields":["資料日期","股票代號","除權息前收盤價","除權息參考價","權/息"],
                       "data":[["115年7月2日","2330","100","92","息"]]}
     official_rows=parse_official_actions(official_fixture,"2026-07-01","2026-07-02")
     assert official_rows[("2330","2026-07-02")]["reference_price"]==92
+    for label in ("除息","現金股利"," 除 息 "):
+        fixture={**official_fixture,"data":[["115年7月2日","2330","100","92",label]]}
+        assert parse_official_actions(fixture,"2026-07-01","2026-07-02")[("2330","2026-07-02")]["kind"]=="息"
+    mixed={**official_fixture,"data":[["115年7月2日","2330","100","92","除權息"]]}
+    assert parse_official_actions(mixed,"2026-07-01","2026-07-02")[("2330","2026-07-02")]["kind"]!="息"
     event_stock={"code":"2330","market":"上市"}
     check=verify_action_factors(event_stock,raw,(factors,set(),True),{"上市":official_rows})
     assert len(check)==1 and check[0]["status"]=="cash_event_matched",check
