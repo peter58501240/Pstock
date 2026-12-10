@@ -10,7 +10,7 @@ from trade_quality import atr14, overhead_resistance
 from history_integrity import valid_bar
 from opportunity_validation import FEE, TAX, SLIP, summarize
 
-VERSION = "eod_swing_v1_auditfix"
+VERSION = "eod_swing_v1_exit_audit"
 HOLD = 10
 LIMIT = 10
 
@@ -132,7 +132,9 @@ def simulate(item,prior,future,require_known_2r, *, exit_on_ma10=True):
     exit_idx=HOLD
     for j in range(HOLD):
         if j>=len(future) or not valid_bar(future[j]):
-            return {"status":"missing_data"}
+            last_mark=closes[-1]
+            return {"status":"missing_data","entered":True,"entry":entry,"entry_delay":1,
+                    "mark_price":last_mark,"mark_net_pct":(last_mark*(1-FEE-TAX)/(entry*(1+FEE))-1)*100}
         bar=future[j]
         close=float(bar[4])
         closes.append(close)
@@ -147,15 +149,33 @@ def simulate(item,prior,future,require_known_2r, *, exit_on_ma10=True):
             continue
         exit_idx=j+1
         break
-    if exit_idx>=len(future) or not valid_bar(future[exit_idx]):
-        return {"status":"missing_data"}
-    bar=future[exit_idx]
-    if float(bar[5])<=0 or float(bar[2])==float(bar[3]):
-        return {"status":"uncertain_exit"}
-    exit_price=float(bar[1])*(1-SLIP)
-    net=(exit_price*(1-FEE-TAX)/(entry*(1+FEE))-1)*100
-    return {"status":"filled","return":net,"exit_reason":exit_reason,
-            "entry_delay":1,"holding_days":exit_idx,"entry":entry,"exit":exit_price}
+    # Once entered, an exit order remains pending if a daily bar cannot
+    # establish tradability. A one-price bar can be a limit lock OR an
+    # ordinary one-price session; use a conservative stress assumption.
+    # Do not jump over an absent bar: the first available exit is unknown.
+    intended_exit=exit_idx
+    last_mark=float(future[exit_idx-1][4])
+    def pending(status, idx, mark):
+        # Mark is a valuation only, not an assumed sale or realized return.
+        return {"status":status,"entry":entry,"entry_delay":1,
+                "entered":True,"exit_reason":exit_reason,
+                "intended_holding_days":intended_exit,
+                "blocked_exit_days":idx-intended_exit,
+                "mark_price":mark,
+                "mark_net_pct":(mark*(1-FEE-TAX)/(entry*(1+FEE))-1)*100}
+    while exit_idx<len(future):
+        if not valid_bar(future[exit_idx]):
+            return pending("missing_data",exit_idx,last_mark)
+        bar=future[exit_idx]
+        if float(bar[5])>0 and float(bar[2])>float(bar[3]):
+            exit_price=float(bar[1])*(1-SLIP)
+            net=(exit_price*(1-FEE-TAX)/(entry*(1+FEE))-1)*100
+            return {"status":"filled","return":net,"exit_reason":exit_reason,
+                    "entry_delay":1,"holding_days":exit_idx,"entry":entry,"exit":exit_price,
+                    "entered":True,"blocked_exit_days":exit_idx-intended_exit}
+        last_mark=float(bar[4])
+        exit_idx+=1
+    return pending("uncertain_exit" if exit_idx>intended_exit else "missing_data",exit_idx,last_mark)
 
 def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_liquidity):
     # Same twelve non-overlapping signal dates used in round 2/3.
@@ -205,7 +225,7 @@ def replay(history,stocks,calendar,research_prefilter,research_liquidity,legacy_
                       "top10":{arm:summarize(records) for arm,records in current.get("top10",{"trend":[],"known2r":[]}).items()}})
     return {"status":"exploratory","version":VERSION,"days":daily,
             "groups":{k:{arm:summarize(records) for arm,records in z.items()} for k,z in groups.items()},
-            "limitations":"歷史探索、同一批現存股票快取、非樣本外；未完整處理除權息、漲跌停排隊與最低手續費。日K無法證明成交。隔日開盤退出可能超過8%虧損。每筆等額，非資金組合績效。觀察訊號不模擬買進；兩組均以MA10／結構／8%收盤退出，唯一差別為已知2R進場門檻。"}
+            "limitations":"歷史探索、同一批現存股票快取、非樣本外；未完整處理除權息與最低手續費。日K無法證明成交；退出日無量或單一價保守假設無法成交，延至首個可估算開盤，資料缺漏或窗口結束仍未退出則另列持倉估值。隔日開盤退出可能超過8%虧損。每筆等額，非資金組合績效。觀察訊號不模擬買進；兩組均以MA10／結構／8%收盤退出，唯一差別為已知2R進場門檻。"}
 
 def self_test():
     from datetime import date,timedelta
@@ -239,5 +259,19 @@ def self_test():
     assert ma["exit_reason"]=="ma10_close" and ma["holding_days"]==1,ma
     assert structure["exit_reason"]=="time" and structure["holding_days"]==HOLD,structure
     assert simulate(item,prior,stop,False,exit_on_ma10=False)["exit_reason"]=="hard_loss_close"
+    # An exit that cannot be executed must remain an open exposure.
+    locked=[b[:] for b in stop]
+    locked[1][1:]=[81,81,81,81,0]
+    locked[2][1:]=[73,73,73,73,1000]
+    locked[3][1:]=[69,72,68,70,1000000]
+    delayed=simulate(item,prior,locked,False)
+    assert delayed["status"]=="filled" and delayed["blocked_exit_days"]==2 and delayed["holding_days"]==3,delayed
+    assert delayed["return"]<out["return"]
+    pending=simulate(item,prior,locked[:3],False)
+    assert pending["status"]=="uncertain_exit" and pending["entered"] and pending["blocked_exit_days"]==2,pending
+    assert pending["mark_net_pct"]<-20 and "return" not in pending
+    gap=[b[:] for b in locked];gap[2]=None
+    unknown=simulate(item,prior,gap,False)
+    assert unknown["status"]=="missing_data" and unknown["entered"] and unknown["blocked_exit_days"]==1,unknown
     assert select([])==[]
     return True
