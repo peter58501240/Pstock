@@ -292,23 +292,56 @@ def fetch_snapshots():
     return snapshots, dates, errors
 
 
+def decode_price_basis(payload):
+    """Ignore corrupt optional adjustment records, never invalidate raw history."""
+    out = {}
+    if not isinstance(payload, dict):
+        return out
+    for code, record in payload.items():
+        try:
+            factors, dates, valid = record
+            if not isinstance(factors, dict) or not isinstance(dates, list) or type(valid) is not bool:
+                continue
+            if not all(isinstance(d, str) for d in dates):
+                continue
+            cleaned = {}
+            for day, pair in factors.items():
+                quote, factor = pair
+                quote, factor = float(quote), float(factor)
+                if isinstance(day, str) and math.isfinite(quote) and quote > 0 and math.isfinite(factor) and factor > 0:
+                    cleaned[day] = (quote, factor)
+            if cleaned:
+                out[code] = (cleaned, set(dates), valid)
+        except (ValueError, TypeError, OverflowError):
+            continue
+    return out
+
+
 def cache_read():
     try:
         with gzip.open(CACHE_PATH, "rt", encoding="utf-8") as f:
             data = json.load(f)
-        if data.get("schema") != 1:
-            return {}, ""
-        return data.get("tickers", {}), str(data.get("refresh_cursor", ""))
+        if not isinstance(data, dict) or data.get("schema") != 1:
+            return {}, "", {}
+        return data.get("tickers", {}), str(data.get("refresh_cursor", "")), decode_price_basis(data.get("price_basis", {}))
     except (OSError, ValueError, TypeError):
-        return {}, ""
+        return {}, "", {}
 
 
-def cache_write(history, refresh_cursor):
+def cache_write(history, refresh_cursor, price_basis=None):
     CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = CACHE_PATH.with_suffix(".tmp")
+    # Keep the existing raw cache schema; adjustment records are optional.
+    # Only retain factors attached to actual cached dates and known symbols.
+    stored = {}
+    for code, (factors, splits, valid) in (price_basis or {}).items():
+        dates = {b[0] for b in history.get(code, [])}
+        kept = {d:p for d,p in factors.items() if d in dates}
+        if kept:
+            stored[code] = (kept, sorted(d for d in splits if d >= min(dates)), valid)
     with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=5) as f:
-        json.dump({"schema": 1, "tickers": history, "refresh_cursor": refresh_cursor},
-                  f, ensure_ascii=False, separators=(",", ":"))
+        json.dump({"schema": 1, "tickers": history, "refresh_cursor": refresh_cursor,
+                   "price_basis": stored}, f, ensure_ascii=False, separators=(",", ":"))
     tmp.replace(CACHE_PATH)
 
 
@@ -785,7 +818,7 @@ def run():
         report["calendar_sources"] = sources
         report["warnings"].extend(calendar_warnings)
 
-        history, refresh_cursor = cache_read()
+        history, refresh_cursor, cached_basis = cache_read()
         # Update existing cache for ALL current stocks, even those below
         # today's volume/turnover filter. The historical backfill is still
         # repeated on EVERY future eligible day (below).
@@ -794,20 +827,38 @@ def run():
 
         # Collect adjustment factors in the same requests. The raw cache and
         # historical replay remain unchanged until official action/return validation.
+        # On a repeat build for the same verified trading day, avoid downloading
+        # symbols whose complete raw series AND adjustment view are already valid.
+        # A cached factor without today's date cannot certify today's adjustment.
         price_basis = {}
+        refresh_eligible = []
+        reused_same_day = set()
+        for stock in eligible:
+            code = stock["code"]
+            status, tail, _ = recent_continuous_history(history.get(code, []), calendar, trade_day, min_bars=MIN_BARS)
+            adjusted, _ = adjusted_signal_bars(tail, cached_basis.get(code)) if status == "ready" else (None, None)
+            if adjusted is not None:
+                reused_same_day.add(code)
+            else:
+                refresh_eligible.append(stock)
         refreshed, failures, attempted, next_cursor = refresh_prices(
-            eligible, history, lambda stock: fetch_yahoo(stock, price_basis), MAX_BOOTSTRAP,
+            refresh_eligible, history, lambda stock: fetch_yahoo(stock, price_basis), MAX_BOOTSTRAP,
             cursor=refresh_cursor, workers=4)
+        # Never merge factors from different Yahoo responses (their bases can
+        # differ). A fresh response replaces its entire previous factor set.
+        all_basis = {**cached_basis, **price_basis}
         report["history_refresh"] = {
             "attempted": attempted, "success": len(refreshed),
             "failed": len(failures),
             "limit": MAX_BOOTSTRAP,
             "cache_fallbacks": 0,
             "rotation_cursor": next_cursor,
+            "same_day_verified_cache": len(reused_same_day),
+            "adjustment_refresh_eligible": len(refresh_eligible),
         }
-        if attempted < len(eligible):
+        if attempted < len(refresh_eligible):
             report["warnings"].append(
-                f"本次重新補抓上限 {MAX_BOOTSTRAP} 檔，仍有 {len(eligible)-attempted} 檔待刷新")
+                f"本次重新補抓上限 {MAX_BOOTSTRAP} 檔，仍有 {len(refresh_eligible)-attempted} 檔待刷新")
         if failures:
             report["warnings"].append(
                 f"Yahoo 歷史下載失敗 {len(failures)} 檔；只有快取交易日完整者才能繼續評分")
@@ -818,6 +869,7 @@ def run():
         lab_inputs = []
         basis_raw_inputs, basis_adjusted_inputs = [], []
         basis_counts = {}
+        basis_sources = {"fresh":0,"same_day_cache":0}
         basis_changes = []
         basis_metrics = {"group_changed":0,"entry_pool_changed":0,"classic_changed":0,"ma20_distance_changed":0}
         originals = []
@@ -861,9 +913,10 @@ def run():
                 continue
             report["research_liquid"] += 1
             lab_inputs.append((stock, continuous))
-            adjusted, basis_status = adjusted_signal_bars(continuous, price_basis.get(code))
+            adjusted, basis_status = adjusted_signal_bars(continuous, all_basis.get(code))
             basis_counts[basis_status] = basis_counts.get(basis_status, 0) + 1
             if adjusted is not None:
+                basis_sources["fresh" if code in price_basis else "same_day_cache"] += 1
                 basis_raw_inputs.append((stock, continuous))
                 basis_adjusted_inputs.append((stock, adjusted))
                 paired = compare_signal_basis(stock, continuous, adjusted, legacy_ok)
@@ -887,10 +940,12 @@ def run():
             evaluated = evaluate(stock, continuous, include_unclassified=True)
             if evaluated and (evaluated["group"] == "A" or legacy_ok):
                 items.append(evaluated)
-        cache_write(history, next_cursor)
-        report["price_basis_audit"] = {"version":"paired_signal_basis_v1", "production_basis":"raw",
+        cache_write(history, next_cursor, all_basis)
+        report["price_basis_audit"] = {"version":"paired_signal_basis_v2", "production_basis":"raw",
             "historical_replay_basis":"raw", "scope":"same-day liquid candidates with matching complete Yahoo factors",
             "status_counts":basis_counts, "paired":len(basis_adjusted_inputs),
+            "eligible_for_comparison":len(lab_inputs), "factor_sources":basis_sources,
+            "coverage_pct":round(100*len(basis_adjusted_inputs)/max(1,len(lab_inputs)),2),
             "comparisons":basis_metrics, "examples":sorted(basis_changes,key=lambda x: -abs(x["raw"]["ma20_distance"]-x["adjusted"]["ma20_distance"]))[:20],
             "limitations":"Yahoo 還原因子僅供研究；分割／減資及官方除權息資料尚未完整核對，不改正式名單與原始回測。"}
         report["scanned"] = report["research_liquid"]
@@ -1112,6 +1167,25 @@ def self_test():
     assert adjusted_signal_bars(raw,(factors,{"2026-07-02"},True))[1]=="split_reconciliation_required"
     assert adjusted_signal_bars(raw,({**factors,"2026-07-02":(91,1)},set(),True))[1]=="quote_mismatch"
     assert adjusted_signal_bars(raw,({"2026-07-02":(92,1)},set(),True))[1]=="adjustment_gap"
+    # Optional factor cache is compatible with schema 1; malformed records
+    # must not invalidate raw prices. Round-trip through the actual gzip cache.
+    import tempfile
+    global CACHE_PATH
+    old_cache_path = CACHE_PATH
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            CACHE_PATH = Path(directory) / "test.json.gz"
+            cache_write({"test":raw}, "test", {"test":(factors,set(),True)})
+            saved, cursor, saved_basis = cache_read()
+            assert saved == {"test":raw} and cursor == "test"
+            assert adjusted_signal_bars(raw,saved_basis["test"]) == (corrected,"ready")
+            next_day = raw + [["2026-07-03",93,95,92,94,3000]]
+            assert adjusted_signal_bars(next_day,saved_basis["test"])[1]=="adjustment_stale"
+            with gzip.open(CACHE_PATH,"wt",encoding="utf-8") as fh:
+                json.dump({"schema":1,"tickers":{"test":raw},"refresh_cursor":"old","price_basis":{"test":[None,[],True]}},fh)
+            assert cache_read() == ({"test":raw},"old",{})
+    finally:
+        CACHE_PATH = old_cache_path
     assert evaluate({"code": "3718", "date": short[-1][0], "name": "測試"}, short) is None
     print("SELF TEST PASS")
 
