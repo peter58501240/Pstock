@@ -1,0 +1,21 @@
+name: Research price-basis audit
+on:
+  push:
+    branches: ['research/corporate-action-price-audit']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/research/corporate-action-price-audit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Regression tests
+        run: python scripts/price_adjustment_audit.py --self-test
+      - name: Read-only sample price audit
+        run: python scripts/price_adjustment_audit.py 2330.TW 0050.TW 2412.TW 3491.TWO
