@@ -565,8 +565,14 @@ def verify_action_factors(stock,bars,basis,official):
         if event is None and (ratio is None or abs(ratio-1)<.001):
             continue
         result={"code":code,"date":today[0],"market":market,"yahoo_factor":round(ratio,6) if ratio is not None else None}
+        result["previous_date"]=prev[0]
+        result["raw_previous_close"]=float(prev[4])
+        result["yahoo_previous_close"]=a[0] if a else None
+        result["split_dates_in_window"]=sorted(d for d in splits if bars[0][0]<=d<=bars[-1][0])
         if event is not None:
             result["official_kind"]=event["raw_kind"]
+            result["official_previous_close"]=event["previous_close"]
+            result["official_reference_price"]=event["reference_price"]
         if event is None:
             result["status"]="official_event_unmatched"
         elif event["kind"] != "息":
@@ -591,6 +597,59 @@ def verify_action_factors(stock,bars,basis,official):
                     result["status"]="cash_event_matched"
         records.append(result)
     return records
+
+
+def official_reference_bars(stock,bars,basis,official,sources):
+    """Research-only OHLC series anchored to the signal date.
+
+    For ordinary cash and rights events use the official reference/previous
+    close ratio, but only when raw previous close matches. Cross-check pure
+    cash against Yahoo; rights may be absent from Yahoo adjusted close.
+    No split windows or unrecognized actions are accepted. Do not use the
+    series for actual execution, dividend cash flows or volume adjustment.
+    """
+    _,status=adjusted_signal_bars(bars,basis)
+    if status!="ready":
+        return None,status
+    source=sources.get(stock["market"],{})
+    if not source.get("parsed_windows") or source.get("errors"):
+        return None,"official_source_incomplete"
+    factors,_,_=basis
+    events=official.get(stock["market"],{})
+    daily={}
+    for prev,today in zip(bars,bars[1:]):
+        d=today[0]
+        a,b=factors[prev[0]],factors[d]
+        ratio=a[1]/b[1]
+        event=events.get((stock["code"],d))
+        if not event:
+            if abs(ratio-1)>=.001:
+                return None,"unmatched_factor_change"
+            # This is ordinary reference-price research, not certification
+            # that there were no unreported capital actions.
+            continue
+        kind=event["kind"]
+        if kind not in ("息","權","除權","權息","除權息"):
+            return None,"unknown_action_kind"
+        p,r=event["previous_close"],event["reference_price"]
+        if p is None or r is None or not 0<r<=p:
+            return None,"official_price_invalid"
+        if not math.isclose(float(prev[4]),p,rel_tol=1e-5,abs_tol=.001):
+            return None,"previous_close_mismatch"
+        expected=r/p
+        if kind=="息" and abs(ratio-expected)>.0005:
+            return None,"cash_factor_mismatch"
+        if kind!="息" and abs(ratio-1)>=.001 and abs(ratio-expected)>.0005:
+            return None,"rights_factor_mismatch"
+        daily[d]=expected
+    # Walk backward so only events through this anchor affect the historical
+    # signal prices. Current price and volume are unchanged.
+    scale=1.
+    out=[]
+    for d,o,h,lo,c,v in reversed(bars):
+        out.append([d,o*scale,h*scale,lo*scale,c*scale,v])
+        scale*=daily.get(d,1.)
+    return list(reversed(out)),"ready_reference_research"
 
 
 def compare_signal_basis(stock, raw, adjusted, legacy_ok):
@@ -1107,23 +1166,42 @@ def run():
         # Official action validation is diagnostic and cannot stop the existing
         # raw-price scanner or change its ranking if an exchange is unavailable.
         official_audit={"status":"unavailable"}
+        reference_raw_inputs,reference_adjusted_inputs=[],[]
         try:
             first=calendar[max(0,len(calendar)-260)]
             official, sources=fetch_official_actions(first,trade_day)
             event_rows=[]
+            reference_counts={}
+            reference_changes=[]
             for stock,bars in lab_inputs:
-                event_rows.extend(verify_action_factors(stock,bars,all_basis.get(stock["code"]),official))
+                basis=all_basis.get(stock["code"])
+                event_rows.extend(verify_action_factors(stock,bars,basis,official))
+                corrected,status=official_reference_bars(stock,bars,basis,official,sources)
+                reference_counts[status]=reference_counts.get(status,0)+1
+                if corrected is None:
+                    continue
+                reference_raw_inputs.append((stock,bars))
+                reference_adjusted_inputs.append((stock,corrected))
+                paired=compare_signal_basis(stock,bars,corrected,legacy_liquidity(stock))
+                if paired:
+                    a,b=paired["raw"],paired["adjusted"]
+                    if a["group"]!=b["group"] or a["entry_pool"]!=b["entry_pool"] or a["classic"]!=b["classic"] or abs(a["ma20_distance"]-b["ma20_distance"])>=.1:
+                        reference_changes.append(paired)
             event_counts={}
             for event in event_rows:
                 status=event["status"]
                 event_counts[status]=event_counts.get(status,0)+1
             official_audit={"status":"diagnostic","first":first,"last":trade_day,
                 "sources":sources,"event_counts":event_counts,"events":len(event_rows),
-                "examples":sorted(event_rows,key=lambda x:(x["status"]=="cash_event_matched",x["date"],x["code"]))[:30],
-                "limitations":"僅逐筆核對可取得的官方除息事件；缺列不代表無事件。除權、分割、減資及完整歷史母體仍需另行核實。"}
+                "exceptions":[x for x in event_rows if x["status"] not in ("cash_event_matched","non_cash_action_requires_review")],
+                "non_cash_events":[x for x in event_rows if x["status"]=="non_cash_action_requires_review"],
+                "reference_research":{"status_counts":reference_counts,"paired":len(reference_raw_inputs),
+                    "eligible":len(lab_inputs),"changed_signals":len(reference_changes),
+                    "examples":sorted(reference_changes,key=lambda x:-abs(x["raw"]["ma20_distance"]-x["adjusted"]["ma20_distance"]))[:20]},
+                "limitations":"僅逐筆核對可取得的官方事件；缺列不代表無事件。官方參考價序列僅供技術研究，非成交價格或含息績效；分割、減資與完整歷史母體仍需核實。"}
         except Exception as exc:
             official_audit={"status":"error","error":str(exc)}
-        report["price_basis_audit"] = {"version":"paired_signal_basis_v3", "official_action_audit":official_audit, "production_basis":"raw",
+        report["price_basis_audit"] = {"version":"paired_signal_basis_v4", "official_action_audit":official_audit, "production_basis":"raw",
             "historical_replay_basis":"raw", "scope":"same-day liquid candidates with matching complete Yahoo factors",
             "status_counts":basis_counts, "paired":len(basis_adjusted_inputs),
             "eligible_for_comparison":len(lab_inputs), "factor_sources":basis_sources,
@@ -1206,7 +1284,23 @@ def run():
                     "raw_top10":raw_top,"adjusted_top10":adj_top,"overlap":len(set(raw_top)&set(adj_top))}
             except Exception as exc:
                 report["price_basis_audit"]["swing"] = {"error":str(exc)}
-            print("Price basis audit "+json.dumps(report["price_basis_audit"],ensure_ascii=False),flush=True)
+            # Evaluate the same reference-price-eligible cohort on both bases.
+            if official_audit.get("reference_research") is not None:
+                try:
+                    raw_ref=swing.select(reference_raw_inputs)
+                    adjusted_ref=swing.select(reference_adjusted_inputs)
+                    rt=[x["code"] for x in raw_ref[:10]]
+                    at=[x["code"] for x in adjusted_ref[:10]]
+                    official_audit["reference_research"]["swing"]={"raw_qualified":len(raw_ref),
+                        "adjusted_qualified":len(adjusted_ref),"raw_confirmed":sum(x["ready"] for x in raw_ref),
+                        "adjusted_confirmed":sum(x["ready"] for x in adjusted_ref),"raw_top10":rt,
+                        "adjusted_top10":at,"overlap":len(set(rt)&set(at))}
+                except Exception as exc:
+                    official_audit["reference_research"]["swing"]={"error":str(exc)}
+            # Preserve full exception detail in the published JSON; keep logs
+            # compact except for unresolved anomalies needed for reconciliation.
+            log_audit={**report["price_basis_audit"],"official_action_audit":{k:v for k,v in official_audit.items() if k!="non_cash_events"}}
+            print("Price basis audit "+json.dumps(log_audit,ensure_ascii=False),flush=True)
             benchmark = {
                 "version": swing.VERSION, "status": "ready",
                 "evaluated": len(lab_inputs), "qualified": len(swing_rows),
@@ -1369,6 +1463,20 @@ def self_test():
     event_stock={"code":"2330","market":"上市"}
     check=verify_action_factors(event_stock,raw,(factors,set(),True),{"上市":official_rows})
     assert len(check)==1 and check[0]["status"]=="cash_event_matched",check
+    source_ok={"上市":{"parsed_windows":1,"errors":[]}}
+    ref,status=official_reference_bars(event_stock,raw,(factors,set(),True),{"上市":official_rows},source_ok)
+    assert status=="ready_reference_research" and ref==corrected
+    # Yahoo does not always adjust for stock rights: a verified official
+    # reference ratio can be used in a separate technical research view.
+    rights={**official_fixture,"data":[["115年7月2日","2330","100","92","權"]]}
+    rights_rows=parse_official_actions(rights,"2026-07-01","2026-07-02")
+    unity={"2026-07-01":(100,1.),"2026-07-02":(92,1.)}
+    assert official_reference_bars(event_stock,raw,(unity,set(),True),{"上市":rights_rows},source_ok)==(corrected,"ready_reference_research")
+    assert official_reference_bars(event_stock,raw,(factors,set(),True),{},source_ok)[1]=="unmatched_factor_change"
+    assert official_reference_bars(event_stock,raw,(factors,{"2026-07-02"},True),{"上市":official_rows},source_ok)[1]=="split_reconciliation_required"
+    assert official_reference_bars(event_stock,raw,(factors,set(),True),{"上市":official_rows},{"上市":{"parsed_windows":1,"errors":["failed"]}})[1]=="official_source_incomplete"
+    wrong={**official_fixture,"data":[["115年7月2日","2330","101","92","權"]]}
+    assert official_reference_bars(event_stock,raw,(unity,set(),True),{"上市":parse_official_actions(wrong,"2026-07-01","2026-07-02")},source_ok)[1]=="previous_close_mismatch"
     assert verify_action_factors(event_stock,raw,(factors,set(),True),{})[0]["status"]=="official_event_unmatched"
     bad_factors={**factors,"2026-07-01":(100,.90)}
     assert verify_action_factors(event_stock,raw,(bad_factors,set(),True),{"上市":official_rows})[0]["status"]=="factor_mismatch"
