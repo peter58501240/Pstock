@@ -430,6 +430,133 @@ def adjusted_signal_bars(bars, basis):
     return adjusted, "ready"
 
 
+def parse_official_actions(payload, first, last):
+    """Normalize official ex-right/dividend calculation tables by named columns.
+    A successful HTTP response is not proof of requested dates or coverage.
+    Only positive event matches are used; absence is never certification.
+    """
+    if not isinstance(payload, dict) or str(payload.get("stat","")).lower() != "ok":
+        raise ValueError("official action response not OK")
+    tables = payload.get("tables") or [payload]
+    results = {}
+    parsed_table = False
+    for table in tables:
+        fields = [re.sub(r"\s+", "", str(x)) for x in table.get("fields", [])]
+        aliases = [
+            ("資料日期","日期","除權息日期","除權除息日期","除權息日"),
+            ("股票代號","證券代號","代號"),
+            ("除權息前收盤價","除權息前收盤價格","除權除息前收盤價"),
+            ("除權息參考價","除權息參考價格","除權除息參考價"),
+            ("權/息","權息","權／息","除權息別"),
+        ]
+        indices = [next((fields.index(x) for x in choices if x in fields), None) for choices in aliases]
+        if any(i is None for i in indices):
+            continue
+        parsed_table = True
+        rows = table.get("data")
+        if not isinstance(rows,list):
+            raise ValueError("official action rows unavailable")
+        for row in rows:
+            if not isinstance(row,list) or len(row) <= max(indices):
+                raise ValueError("malformed official action row")
+            d, code, before, reference, kind = [row[i] for i in indices]
+            day=iso_date(d)
+            if day is None:
+                # TWSE tables also use ROC 年月日 labels.
+                m=re.fullmatch(r"\s*(\d{2,4})年(\d{1,2})月(\d{1,2})日\s*",str(d))
+                if m:
+                    y,mo,da=map(int,m.groups())
+                    day=f"{y+1911 if y<1911 else y:04d}-{mo:02d}-{da:02d}"
+            if day is None or not first <= day <= last:
+                raise ValueError("official action date outside request")
+            code=str(code).strip()
+            if not re.fullmatch(r"\d{4,6}",code):
+                continue
+            prev, ref=num(before),num(reference)
+            key=(code,day)
+            record={"date":day,"code":code,"previous_close":prev,"reference_price":ref,"kind":str(kind).strip()}
+            if key in results and results[key] != record:
+                raise ValueError("conflicting official action records")
+            results[key]=record
+    if not parsed_table:
+        raise ValueError("official action table headers not recognized")
+    return results
+
+
+def fetch_official_actions(first,last):
+    """Read official public historical tables, bounded quarterly-size requests."""
+    results, sources = {}, {}
+    for market, endpoint in (
+        ("上市","https://www.twse.com.tw/rwd/zh/exRight/TWT49U"),
+        ("上櫃","https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ"),
+    ):
+        data, errors, windows = {}, [], 0
+        begin=datetime.fromisoformat(first).date()
+        end=datetime.fromisoformat(last).date()
+        while begin <= end:
+            finish=min(end,begin+timedelta(days=89))
+            fmt="%Y%m%d" if market=="上市" else "%Y/%m/%d"
+            params=urlencode({"startDate":begin.strftime(fmt),"endDate":finish.strftime(fmt),"response":"json"})
+            try:
+                rows=parse_official_actions(get_json(endpoint+"?"+params,attempts=1,timeout=12),
+                                            begin.isoformat(),finish.isoformat())
+                data.update(rows)
+                windows+=1
+            except Exception as exc:
+                errors.append({"start":begin.isoformat(),"end":finish.isoformat(),"error":str(exc)[:160]})
+            begin=finish+timedelta(days=1)
+        results[market]=data
+        sources[market]={"endpoint":endpoint,"parsed_windows":windows,"rows":len(data),"errors":errors}
+    return results,sources
+
+
+def verify_action_factors(stock,bars,basis,official):
+    """Compare positive official cash-dividend events to Yahoo relative factors.
+    Compare the pre-event quote to official previous close as a price-basis check.
+    Stock rights, reductions/splits and absent official events stay unverified.
+    """
+    if not basis or len(bars)<2:
+        return []
+    factors, splits, valid=basis
+    market=stock["market"]
+    code=stock["code"]
+    events=official.get(market,{})
+    records=[]
+    for prev, today in zip(bars,bars[1:]):
+        key=(code,today[0])
+        event=events.get(key)
+        a,b=factors.get(prev[0]),factors.get(today[0])
+        ratio=a[1]/b[1] if a and b and b[1]>0 else None
+        # Include official events even if Yahoo fails to report a factor jump.
+        if event is None and (ratio is None or abs(ratio-1)<.001):
+            continue
+        result={"code":code,"date":today[0],"market":market,"yahoo_factor":round(ratio,6) if ratio is not None else None}
+        if event is None:
+            result["status"]="official_event_unmatched"
+        elif event["kind"] != "息":
+            result["status"]="non_cash_action_requires_review"
+        elif not valid or today[0] in splits:
+            result["status"]="split_requires_review"
+        elif ratio is None:
+            result["status"]="yahoo_factor_missing"
+        else:
+            p,r=event["previous_close"],event["reference_price"]
+            if p is None or r is None or not 0<r<=p:
+                result["status"]="official_price_invalid"
+            else:
+                expected=r/p
+                result["official_factor"]=round(expected,6)
+                result["factor_error_pct_points"]=round(100*(ratio-expected),6)
+                if not math.isclose(float(prev[4]),p,rel_tol=1e-5,abs_tol=.001):
+                    result["status"]="previous_close_mismatch"
+                elif abs(ratio-expected)>.0005:
+                    result["status"]="factor_mismatch"
+                else:
+                    result["status"]="cash_event_matched"
+        records.append(result)
+    return records
+
+
 def compare_signal_basis(stock, raw, adjusted, legacy_ok):
     """Same production definitions, paired inputs; diagnostic only."""
     a = evaluate(stock, raw, include_unclassified=True)
@@ -941,7 +1068,26 @@ def run():
             if evaluated and (evaluated["group"] == "A" or legacy_ok):
                 items.append(evaluated)
         cache_write(history, next_cursor, all_basis)
-        report["price_basis_audit"] = {"version":"paired_signal_basis_v2", "production_basis":"raw",
+        # Official action validation is diagnostic and cannot stop the existing
+        # raw-price scanner or change its ranking if an exchange is unavailable.
+        official_audit={"status":"unavailable"}
+        try:
+            first=calendar[max(0,len(calendar)-260)]
+            official, sources=fetch_official_actions(first,trade_day)
+            event_rows=[]
+            for stock,bars in lab_inputs:
+                event_rows.extend(verify_action_factors(stock,bars,all_basis.get(stock["code"]),official))
+            event_counts={}
+            for event in event_rows:
+                status=event["status"]
+                event_counts[status]=event_counts.get(status,0)+1
+            official_audit={"status":"diagnostic","first":first,"last":trade_day,
+                "sources":sources,"event_counts":event_counts,"events":len(event_rows),
+                "examples":sorted(event_rows,key=lambda x:(x["status"]=="cash_event_matched",x["date"],x["code"]))[:30],
+                "limitations":"僅逐筆核對可取得的官方除息事件；缺列不代表無事件。除權、分割、減資及完整歷史母體仍需另行核實。"}
+        except Exception as exc:
+            official_audit={"status":"error","error":str(exc)}
+        report["price_basis_audit"] = {"version":"paired_signal_basis_v3", "official_action_audit":official_audit, "production_basis":"raw",
             "historical_replay_basis":"raw", "scope":"same-day liquid candidates with matching complete Yahoo factors",
             "status_counts":basis_counts, "paired":len(basis_adjusted_inputs),
             "eligible_for_comparison":len(lab_inputs), "factor_sources":basis_sources,
@@ -1167,6 +1313,22 @@ def self_test():
     assert adjusted_signal_bars(raw,(factors,{"2026-07-02"},True))[1]=="split_reconciliation_required"
     assert adjusted_signal_bars(raw,({**factors,"2026-07-02":(91,1)},set(),True))[1]=="quote_mismatch"
     assert adjusted_signal_bars(raw,({"2026-07-02":(92,1)},set(),True))[1]=="adjustment_gap"
+    official_fixture={"stat":"OK","fields":["資料日期","股票代號","除權息前收盤價","除權息參考價","權/息"],
+                      "data":[["115年7月2日","2330","100","92","息"]]}
+    official_rows=parse_official_actions(official_fixture,"2026-07-01","2026-07-02")
+    assert official_rows[("2330","2026-07-02")]["reference_price"]==92
+    event_stock={"code":"2330","market":"上市"}
+    check=verify_action_factors(event_stock,raw,(factors,set(),True),{"上市":official_rows})
+    assert len(check)==1 and check[0]["status"]=="cash_event_matched",check
+    assert verify_action_factors(event_stock,raw,(factors,set(),True),{})[0]["status"]=="official_event_unmatched"
+    bad_factors={**factors,"2026-07-01":(100,.90)}
+    assert verify_action_factors(event_stock,raw,(bad_factors,set(),True),{"上市":official_rows})[0]["status"]=="factor_mismatch"
+    try:
+        parse_official_actions(official_fixture,"2026-07-03","2026-07-04")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("out-of-range exchange response accepted")
     # Optional factor cache is compatible with schema 1; malformed records
     # must not invalidate raw prices. Round-trip through the actual gzip cache.
     import tempfile
