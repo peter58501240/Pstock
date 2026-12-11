@@ -140,13 +140,38 @@
 @media(max-width:820px){.ph-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.ph-stat{min-height:100px;padding:12px}.ph-number{font-size:clamp(18px,5.2vw,24px)}.ph-percent{font-size:12px}.ph-head-left{gap:5px}.ph-head-left .title{font-size:16px}}
 @media(max-width:360px){.ph-stat{padding:10px;min-height:98px}.ph-number{font-size:18px}.ph-head-left small{display:none}}
 
+#portfolioGate[hidden],#pstockDashboard[hidden]{display:none!important}
+#portfolioGate{min-height:80vh;min-height:80svh;display:grid;place-items:center;padding:24px}
+#portfolioGate .gate-card{width:min(100%,360px);padding:24px}
+#portfolioGate h1{font-size:22px;margin:0 0 8px}
+#portfolioGate p{margin:0 0 16px}
+#portfolioGate label{display:block;font-weight:700;margin-bottom:6px}
+#portfolioGate input{width:100%;box-sizing:border-box;min-height:42px;line-height:1.4;padding:9px 12px;font-size:16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff}
+#portfolioGate .gate-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#portfolioGate .gate-public{min-height:42px;display:inline-flex;align-items:center}
+#portfolioGateError{min-height:1.45em;font-size:14px;color:#b91c1c;margin:6px 0}
 </style>
 </head>
 <body>
-<div class="wrap">
+<main id="portfolioGate">
+  <section class="card gate-card" aria-labelledby="portfolioGateTitle">
+    <h1 id="portfolioGateTitle">Pstock 帳本</h1>
+    <p>帳本數字已隱藏：<strong aria-label="已隱藏">****</strong></p>
+    <form id="portfolioGateForm" autocomplete="off">
+      <label for="portfolioGatePin">帳本通行碼</label>
+      <input id="portfolioGatePin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required aria-describedby="portfolioGateError">
+      <div id="portfolioGateError" role="status" aria-live="polite"></div>
+      <div class="gate-actions">
+        <button type="submit" class="btn" id="portfolioGateSubmit">解鎖帳本</button>
+        <a class="gate-public" href="screener.html">直接看智慧選股</a>
+      </div>
+    </form>
+  </section>
+</main>
+<div class="wrap" id="pstockDashboard" hidden>
   <div class="top">
     <div><h1>📊 Pstock 台股投資儀表板</h1><div class="sub">開啟或重新整理時更新最新股價｜台股紅漲綠跌｜庫存、已實現損益、現金與費用</div></div>
-    <div class="badges"><span class="badge live">● 開啟即更新</span><span class="badge" id="marketDate">股價資料：讀取中</span></div>
+    <div class="badges"><span class="badge live">● 開啟即更新</span><span class="badge" id="marketDate">股價資料：讀取中</span><button class="btn" id="portfolioGateRelock" type="button">鎖定帳本</button></div>
   </div>
 
   <div class="tabs">
@@ -332,13 +357,74 @@
   </section>
 
   <div class="footer">Pstock｜開啟或重新整理時更新，盤後以官方收盤資料備援</div>
-</div>
 
 
 <dialog id="tradeDetailDialog" aria-labelledby="tradeDetailTitle">
   <div class="trade-dialog-head"><h2 id="tradeDetailTitle">個股交易明細</h2><button class="btn" type="button" id="tradeDetailClose" aria-label="關閉交易明細">✕ 關閉</button></div>
   <div class="trade-dialog-body" id="tradeDetailBody"></div>
 </dialog>
+</div>
+<script>
+(() => {
+  // Screen-only lock. This never replaces server-side authentication.
+  const byId = (id) => document.getElementById(id);
+  const gate = byId("portfolioGate");
+  const dashboard = byId("pstockDashboard");
+  const form = byId("portfolioGateForm");
+  const pin = byId("portfolioGatePin");
+  const notice = byId("portfolioGateError");
+  const submit = byId("portfolioGateSubmit");
+  const lock = byId("portfolioGateRelock");
+  const detail = byId("tradeDetailDialog");
+  const expected = "a8fc71d3f9d5b0fcbfe0a2cea6cfdda5a1d3eb2bb7d1bbc8cd2b6c30d896e867";
+  function lockScreen(focusInput) {
+    if (detail.open) detail.close();
+    dashboard.hidden = true;
+    gate.hidden = false;
+    form.reset();
+    notice.textContent = "";
+    pin.removeAttribute("aria-invalid");
+    if (focusInput) pin.focus();
+  }
+  lock.addEventListener("click", () => lockScreen(true));
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) lockScreen(false);
+  });
+  pin.addEventListener("input", () => {
+    notice.textContent = "";
+    pin.removeAttribute("aria-invalid");
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    notice.textContent = "";
+    try {
+      const candidate = pin.value;
+      const bytes = await globalThis.crypto.subtle.digest(
+        "SHA-256", new TextEncoder().encode("Pstock:ledger-screen:v1:" + candidate)
+      );
+      const hex = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, "0")).join("");
+      if (hex !== expected) {
+        notice.textContent = "通行碼不正確，帳本仍鎖定。";
+        pin.setAttribute("aria-invalid", "true");
+        pin.focus();
+        pin.select();
+        return;
+      }
+      form.reset();
+      pin.removeAttribute("aria-invalid");
+      gate.hidden = true;
+      dashboard.hidden = false;
+      lock.focus({preventScroll:true});
+    } catch {
+      notice.textContent = "瀏覽器無法解鎖，請用原本的 HTTPS 網址開啟。";
+    } finally {
+      submit.disabled = false;
+    }
+  });
+})();
+</script>
 
 <script>
 // 2026-12-03：私人提款 10,000 元，現金減少、累積私用增加，不影響投資損益。
