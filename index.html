@@ -173,7 +173,7 @@
         <div class="card ph-stat"><div class="label">未實現損益</div><div id="unrealized" class="ph-number" data-private>--</div><div class="hint">已扣預估賣出費稅</div></div>
         <div class="card ph-stat"><div class="label">已實現損益</div><div id="portfolioRealized" class="ph-number" data-private title="累積已實現投資收益（含股息及折讓）÷ 已出售持股成本">--</div><div class="hint">含股息及折讓</div></div>
         <div class="card ph-stat"><div class="label" id="portfolioDailyLabel">當日變動</div><div id="portfolioDaily" class="ph-number" data-private>--</div><div class="hint">持股價格變動</div></div>
-        <div class="card ph-stat"><div class="label">交割後現金</div><div id="cashValue" class="ph-number" data-private>--</div><div class="hint">已扣除 12/03 私人提款</div></div>
+        <div class="card ph-stat"><div class="label">交割後現金</div><div id="cashValue" class="ph-number" data-private>--</div><div class="hint">已扣除 12/03 私人提款及 12/11 預估買進交割款</div></div>
         <div class="card ph-stat"><div class="label">核心股票本金</div><div id="portfolioCapital" class="ph-number" data-private>--</div><div class="hint">固定績效基準</div></div>
         <div class="card ph-stat"><div class="label">目前持股成本</div><div id="stockCost" class="ph-number" data-private>--</div><div class="hint">含買進手續費</div></div>
       </div>
@@ -313,11 +313,11 @@
     <div class="grid2">
       <div class="card">
         <div class="title">交易成本</div>
-        <div class="row"><span class="l">券商原始手續費</span><span class="r">2,678</span></div>
+        <div class="row"><span class="l">券商原始手續費（含暫估）</span><span class="r">2,686</span></div>
         <div class="row"><span class="l">已入帳手續費折讓</span><span class="r red">-2,526</span></div>
-        <div class="row"><span class="l">目前淨手續費</span><span class="r">152</span></div>
+        <div class="row"><span class="l">目前淨手續費（含暫估）</span><span class="r">160</span></div>
         <div class="row"><span class="l">證券交易稅</span><span class="r">1,963</span></div>
-        <div class="note" style="margin-top:9px">折讓入帳紀錄：截至 10/07 累計 1,831 元；2026/10/08 入帳 183 元；2026/11/10 入帳 512 元。依使用者提供的銀行交易明細核對，後兩筆共 695 元。2026/12/02 提供的券商成交明細已核對：10/07、10/08、10/13 的 00935 買進手續費各 8 元；12/01 昇達科賣出手續費 24 元、證交稅 52 元、交割收入 17,424 元，均與原帳務一致。</div>
+        <div class="note" style="margin-top:9px">折讓入帳紀錄：截至 10/07 累計 1,831 元；2026/10/08 入帳 183 元；2026/11/10 入帳 512 元。依使用者提供的銀行交易明細核對，後兩筆共 695 元。2026/12/02 提供的券商成交明細已核對：10/07、10/08、10/13 的 00935 買進手續費各 8 元；12/01 昇達科賣出手續費 24 元、證交稅 52 元、交割收入 17,424 元，均與原帳務一致。2026/12/11 00935 買進150股、成交價41.8元、成交金額6,270元；手續費暫估8元，預估交割支出6,278元。備援價採本次成交價，非官方收盤價。</div>
       </div>
       <div class="card">
         <div class="title">已實現收益拆解</div>
@@ -342,9 +342,10 @@
 
 <script>
 // 2026-12-03：私人提款 10,000 元，現金減少、累積私用增加，不影響投資損益。
-const CAPITAL=300000, REALIZED_TOTAL=90633, CASH=11295, PRIVATE_NET=40000;
+// 2026-12-11：00935 買進150股 @41.8，成交6,270元；手續費暫估8元，待券商交割明細確認。
+const CAPITAL=300000, REALIZED_TOTAL=90633, CASH=5017, PRIVATE_NET=40000;
 const holdings=[
-{code:"00935",name:"野村臺灣新科技50",qty:400,avg:62.28,cost:24913,fallback:62.95,isETF:true,lots:[100,100,100,100]},
+{code:"00935",name:"野村臺灣新科技50",qty:550,avg:56.71,cost:31191,fallback:41.8,isETF:true,lots:[100,100,100,100,150]},
 {code:"2030",name:"彰源",qty:1000,avg:39.36,cost:39356,fallback:36.75},
 {code:"3481",name:"群創",qty:1000,avg:52.67,cost:52674,fallback:52.50},
 // 昇達科 FIFO 原始成交：2026-05-15 買20@1685；06-08 買10@1790；06-16 賣10@1595；12-01 賣10@1750。買進成本依既有總成本及手續費口徑核對；剩餘為06-08批次。
@@ -931,7 +932,7 @@ const transactionRecords = {
   },
   "00935": {
     "complete": true,
-    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）＋後續既有買進更新",
+    "source": "1006對帳單.csv（券商成交紀錄，截至 2026/10/06）＋後續既有買進更新＋2026/12/11 券商成交通知（手續費待確認）",
     "trades": [
       {
         "date": "2026-10-06",
@@ -956,6 +957,15 @@ const transactionRecords = {
         "side": "buy",
         "qty": 100,
         "price": 59.9
+      },
+      {
+        "date": "2026-12-11",
+        "side": "buy",
+        "qty": 150,
+        "price": 41.8,
+        "gross": 6270,
+        "fee": 8,
+        "fee_estimated": true
       }
     ]
   }
