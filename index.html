@@ -150,6 +150,43 @@
 #portfolioGate .gate-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 #portfolioGate .gate-public{min-height:42px;display:inline-flex;align-items:center}
 #portfolioGateError{min-height:1.45em;font-size:14px;color:#b91c1c;margin:6px 0}
+/* Daily K view: isolated from the portfolio, pattern and Fibonacci panels. */
+#trendPanel .trend-toolbar{padding:10px;gap:6px}
+#trendPanel .trend-toolbar select{max-width:100%;min-width:0}
+#trendPanel .trend-toolbar .btn{padding:7px 9px}
+#trendPanel .trend-chart{height:590px;min-height:330px}
+#trendReadout{padding:9px 13px 8px;border-bottom:1px solid #e9edf2;background:#fff;font-variant-numeric:tabular-nums}
+#trendReadout .tr-date{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:800;color:#334155;margin-bottom:6px}
+#trendReadout .tr-date small{font-size:11px;font-weight:500;color:#64748b}
+#trendReadout .tr-ohlc{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#trendReadout .tr-ohlc span{color:#64748b;font-size:12px;white-space:nowrap}
+#trendReadout .tr-ohlc b{color:#172033;font-size:15px;margin-left:4px}
+#trendReadout .tr-ma{display:flex;flex-wrap:wrap;gap:5px 15px;margin-top:7px;font-size:12px;font-weight:800;align-items:center}
+#trendReadout .tr-ma b{font-weight:800;margin-left:3px}
+#trendReadout .tr-volume{font-weight:600;color:#64748b;font-size:11px}
+#trendOptions{padding:5px 10px;border-bottom:1px solid #e9edf2;font-size:12px;color:#475569}
+#trendOptions summary{cursor:pointer;font-weight:700;min-height:25px;display:flex;align-items:center;gap:8px}
+#trendOptions summary::before{content:"＋"}#trendOptions[open] summary::before{content:"－"}
+#trendOptions .tr-options{display:flex;flex-wrap:wrap;gap:8px 15px;padding:3px 0 8px;align-items:center}
+#trendOptions label{display:flex;align-items:center;gap:4px;white-space:nowrap}
+#trendOptions input{accent-color:#334155;width:16px;height:16px}
+#trendPatternSummary{padding:7px 13px;font-size:12px;color:#475569;border-bottom:1px solid #e9edf2;display:flex;gap:7px;flex-wrap:wrap;align-items:center;line-height:1.4}
+#trendPatternSummary .tr-pattern{font-weight:800;color:#334155}
+#trendPatternSummary .tr-confirm{color:#1d4ed8;font-weight:700}#trendPatternSummary .tr-fail{color:#b45309;font-weight:700}
+#trendPanel .trend-status{font-size:11px;padding:6px 10px}
+@media(max-width:820px){
+ #trendPanel .trend-chart{height:clamp(310px,49svh,480px);min-height:0}
+ #trendPanel .trend-toolbar{padding:7px;gap:5px}
+ #trendPanel .trend-toolbar select{font-size:12px;padding:7px}
+ #trendPanel .trend-toolbar input.stock-code-input{min-width:75px;width:83px;font-size:12px;padding:7px}
+ #trendPanel .trend-toolbar .btn{padding:6px 7px;font-size:11px;min-height:30px}
+ #trendReadout{padding:7px 9px}
+ #trendReadout .tr-ohlc{gap:4px}
+ #trendReadout .tr-ohlc span{font-size:11px}
+ #trendReadout .tr-ohlc b{font-size:13px;margin-left:2px}
+ #trendReadout .tr-ma{gap:4px 12px;font-size:11px}
+ #trendPatternSummary{padding:5px 9px;font-size:11px}
+}
 </style>
 </head>
 <body>
@@ -272,6 +309,13 @@
         <button id="resetZoomBtn" class="btn">回復視野</button>
         <button id="fullscreenBtn" class="btn">⛶ 全螢幕橫向</button>
       </div>
+      <div id="trendReadout" aria-label="選中交易日行情">
+        <div class="tr-date"><span id="trendDay">—</span><small>點按／游標選取交易日</small></div>
+        <div class="tr-ohlc"><span>開<b id="trendO">—</b></span><span>高<b id="trendH">—</b></span><span>低<b id="trendL">—</b></span><span>收<b id="trendC">—</b></span></div>
+        <div class="tr-ma" id="trendMAReadout"></div>
+      </div>
+      <details id="trendOptions"><summary>均線與圖層</summary><div class="tr-options" id="trendLayerControls"></div></details>
+      <div id="trendPatternSummary"></div>
       <div id="trendChart" class="trend-chart"></div>
       <div id="trendStatus" class="trend-status">歷史資料讀取中…</div>
     </div>
@@ -1441,13 +1485,14 @@ function dateMs(v){
 function initialTrendRange(){
   if(!currentTrendBars.length) return null;
   const start=Math.max(0,currentTrendBars.length-60);
-  return [currentTrendBars[start].date,currentTrendBars[currentTrendBars.length-1].date];
+  // Half-session padding keeps the first/last candle fully inside the plot.
+  return [new Date(dateMs(currentTrendBars[start].date)-0.7*86400000).toISOString(),new Date(dateMs(currentTrendBars.at(-1).date)+0.7*86400000).toISOString()];
 }
 function visibleTrendBars(){
   const r=currentXRange();
   if(!r) return currentTrendBars;
   return currentTrendBars.filter(b=>{
-    const t=dateMs(b.date+"T00:00:00");
+    const t=dateMs(b.date);
     return t!==null&&t>=r[0]&&t<=r[1];
   });
 }
@@ -1455,20 +1500,31 @@ async function autoscaleTrendY(){
   if(trendAutoScaling) return;
   const bars=visibleTrendBars();
   if(!bars.length) return;
-  const lo=Math.min(...bars.map(b=>Number(b.low)));
-  const hi=Math.max(...bars.map(b=>Number(b.high)));
+  const chart=$("trendChart");
+  const visibleDates=new Set(bars.map(b=>b.date));
+  const prices=bars.flatMap(b=>[Number(b.low),Number(b.high)]);
+  for(const trace of (chart.data||[])){
+    if(trace.type!=="scatter"||!/^MA\d+$/.test(trace.name)||trace.visible===false||trace.visible==="legendonly")continue;
+    trace.x.forEach((d,i)=>{if(visibleDates.has(d)&&Number.isFinite(trace.y[i]))prices.push(trace.y[i]);});
+  }
+  const lo=Math.min(...prices),hi=Math.max(...prices);
   const vol=Math.max(...bars.map(b=>Number(b.volume)||0));
-  if(!Number.isFinite(lo)||!Number.isFinite(hi)||hi<=lo) return;
-  const pad=Math.max((hi-lo)*0.08,hi*0.008);
+  if(!Number.isFinite(lo)||!Number.isFinite(hi))return;
+  const pad=Math.max((hi-lo)*.10,hi*.012,.01);
+  const low=Math.max(0,lo-pad),high=hi+pad*1.6;
+  // Keep level labels only when they are visible; suppress nearby numeric ticks.
+  const levels=trendOverlayLevels.filter(l=>l.price>=low&&l.price<=high&&bars.some(b=>b.date>=l.start));
+  const rawStep=(high-low)/5, pow=10**Math.floor(Math.log10(rawStep||1));
+  const step=[1,2,2.5,5,10].map(n=>n*pow).find(n=>n>=rawStep)||pow*10;
+  const ticks=[];for(let y=Math.ceil(low/step)*step;y<=high+step*.00001;y+=step){if(!levels.some(l=>Math.abs(l.price-y)<(high-low)*.048))ticks.push(+y.toPrecision(9));}
+  const h=chart._fullLayout?.yaxis?._length||300;
+  // Two labels very close together stay distinguishable in the summary above.
+  const visibleLevels=levels.filter((l,i)=>i===0||Math.abs(l.price-levels[0].price)/(high-low)*h>=30);
+  const annotations=[...trendPatternAnnotations.filter(a=>visibleDates.has(a.x)&&a.y>=low&&a.y<=high),...visibleLevels.map(l=>({xref:"paper",x:1,xanchor:"left",xshift:4,yref:"y",y:l.price,text:l.label+"<br>"+trendPrice(l.price),showarrow:false,font:{color:l.color,size:10},bgcolor:"#fff",bordercolor:l.color,borderwidth:1,borderpad:2,align:"left"}))];
   trendAutoScaling=true;
   try{
-    await Plotly.relayout("trendChart",{
-      "yaxis.range":[Math.max(0,lo-pad),hi+pad],
-      "yaxis2.range":[0,vol>0?vol*1.15:1]
-    });
-  }finally{
-    trendAutoScaling=false;
-  }
+    await Plotly.relayout(chart,{"yaxis.range":[low,high],"yaxis.tickmode":"array","yaxis.tickvals":ticks,"yaxis2.range":[0,vol>0?vol*1.15:1],annotations});
+  }finally{trendAutoScaling=false;}
 }
 function scheduleTrendAutoscale(){
   const chart=$("trendChart");
@@ -1499,8 +1555,8 @@ function currentXRange(){
   if(Array.isArray(r)&&r.length===2) return [new Date(r[0]).getTime(),new Date(r[1]).getTime()];
   if(currentTrendBars.length){
     return [
-      new Date(currentTrendBars[0].date+"T00:00:00").getTime(),
-      new Date(currentTrendBars[currentTrendBars.length-1].date+"T00:00:00").getTime()
+      dateMs(currentTrendBars[0].date),
+      dateMs(currentTrendBars[currentTrendBars.length-1].date)
     ];
   }
   return null;
@@ -2366,109 +2422,114 @@ function syncTrendFullscreenUi(){
 }
 document.addEventListener("fullscreenchange",syncTrendFullscreenUi);
 
-function renderTrend(){
-  if(!historyPayload) return;
-  const code=$("trendTicker").value;
-  const info=historyPayload.tickers?.[code];
-  if(!info?.bars?.length){
-    $("trendStatus").textContent=code+" 尚無歷史資料，請稍後重新整理。";
-    return;
+const TREND_MA_COLORS={5:"#b77908",10:"#64748b",20:"#2563eb",60:"#9c4eac",120:"#0891b2",240:"#6b7280"};
+const trendVisibleMAs=new Set([5,20,60]);
+let trendShowPattern=true,trendShowStructure=false,trendSelectedDate=null,trendCurrentCode=null,trendMAAll={},trendOverlayLevels=[],trendPatternAnnotations=[];
+function trendPrice(v){return v==null||!Number.isFinite(Number(v))?"—":Number(v).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2,useGrouping:false});}
+function trendReadDay(day){
+  const i=currentTrendBars.findIndex(b=>b.date===day);if(i<0)return;
+  const b=currentTrendBars[i];trendSelectedDate=day;
+  $("trendDay").textContent=b.date.replaceAll("-","/");
+  for(const [id,k] of [["trendO","open"],["trendH","high"],["trendL","low"],["trendC","close"]])$(id).textContent=trendPrice(b[k]);
+  $("trendC").style.color=b.close>=b.open?"#d92d20":"#07883f";
+  const row=$("trendMAReadout");row.replaceChildren();
+  for(const n of [5,20,60,10,120,240]){
+    if(![5,20,60].includes(n)&&!trendVisibleMAs.has(n))continue;
+    const el=document.createElement("span");el.style.color=TREND_MA_COLORS[n];el.style.opacity=trendVisibleMAs.has(n)?"1":".5";
+    el.textContent="MA"+n+" ";const val=document.createElement("b");val.textContent=trendPrice(trendMAAll[n]?.[i]);el.append(val);row.append(el);
   }
-  const bars=info.bars;
-  const view=bars;
-  currentTrendBars=view;
-  const x=view.map(b=>b.date);
-  const maNs=[5,10,20,60,120,240];
-  const maAll=Object.fromEntries(maNs.map(n=>[n,calcMA(bars,n)]));
-  const auto=autoTrendLines(view);
-  const startIndex=0;
-  const initialRange=initialTrendRange();
+  const v=document.createElement("span");v.className="tr-volume";v.textContent="量 "+nf.format(b.volume)+" 股";row.append(v);
+}
+function initTrendLayerControls(){
+  const el=$("trendLayerControls");if(el.childElementCount)return;
+  const control=(label,checked,onchange,color)=>{const wrap=document.createElement("label"),box=document.createElement("input");box.type="checkbox";box.checked=checked;box.onchange=()=>onchange(box.checked);const t=document.createElement("span");t.textContent=label;if(color)t.style.color=color;wrap.append(box,t);el.append(wrap);};
+  for(const n of [5,20,60,10,120,240])control("MA"+n,trendVisibleMAs.has(n),on=>{if(on)trendVisibleMAs.add(n);else trendVisibleMAs.delete(n);renderTrend(true);},TREND_MA_COLORS[n]);
+  control("主要型態",trendShowPattern,on=>{trendShowPattern=on;renderTrend(true);});
+  control("原自動切線",trendShowStructure,on=>{trendShowStructure=on;renderTrend(true);});
+}
+function buildTrendPatternOverlay(bars,result){
+  const shapes=[],annotations=[],levels=[];
+  const d=result.ambiguous?null:result.primary;
+  if(!d||d.state==="failed")return {shapes,annotations,levels};
+  // Reuse the existing primary detector and its exact anchor/date indices.
+  // Geometry goes behind K bars; no secondary, forecast targets or new rules.
+  for(const l of d.lines||[]){
+    if(!bars[l.i0]||!bars[l.i1]||!Number.isFinite(l.y0)||!Number.isFinite(l.y1)||l.role==="target")continue;
+    const st=pRoleStyle(l.role,true);
+    shapes.push({type:"line",xref:"x",yref:"y",x0:bars[l.i0].date,x1:bars[l.i1].date,y0:l.y0,y1:l.y1,line:{...st,width:1.2},layer:"below"});
+  }
+  const anchors=(d.anchors||[]).filter(a=>Number.isInteger(a.i)&&bars[a.i]);
+  const anchor=Number.isInteger(d.trigger?.confirmedI)&&bars[d.trigger.confirmedI]?d.trigger.confirmedI:anchors.at(-1)?.i;
+  if(Number.isInteger(anchor)){
+    const bar=bars[anchor];
+    // Place marker above the actual high, not on the candle body or price axis.
+    annotations.push({xref:"x",yref:"y",x:bar.date,y:Number(bar.high),text:d.state==="confirmed"?"◆ "+d.name:"◇ "+d.name+"（"+pStateText(d.state)+"）",showarrow:true,arrowhead:0,arrowwidth:1,arrowcolor:"#475569",ax:0,ay:-23,font:{size:10,color:"#334155"},bgcolor:"rgba(255,255,255,.96)",borderpad:2,xanchor:anchor>=bars.length-3?"right":"center",captureevents:false});
+  }
+  // Only an explicit confirmed pattern has hard confirmation/failure levels.
+  if(d.state==="confirmed")for(const [obj,label,color,dash] of [[d.trigger,"確認線","#1d4ed8","dot"],[d.invalidation,"失敗線","#b45309","dash"]]){
+    if(obj?.price==null||!Number.isFinite(Number(obj.price))||Number(obj.price)<=0)continue;
+    const price=Number(obj.price),i=Math.max(0,d.window.startI,d.window.endI-15),start=bars[i]?.date;if(!start)continue;
+    shapes.push({type:"line",xref:"x",yref:"y",x0:start,x1:bars.at(-1).date,y0:price,y1:price,line:{color,width:1.4,dash},layer:"below"});
+    levels.push({price,label,color,start});
+  }
+  return {shapes,annotations,levels};
+}
+function updateTrendPatternSummary(result,bars){
+  const el=$("trendPatternSummary");el.replaceChildren();
+  const primary=result.ambiguous?null:result.primary;
+  const t=document.createElement("span");t.className="tr-pattern";
+  t.textContent=!trendShowPattern?"主要型態已隱藏":result.ambiguous?"型態尚未明確（不強行判定）":!primary||primary.state==="failed"?"目前無明確型態":"主要："+primary.name+"｜"+pStateText(primary.state)+" "+primary.score;
+  el.append(t);
+  for(const l of trendOverlayLevels){const tag=document.createElement("span");tag.className=l.label==="確認線"?"tr-confirm":"tr-fail";tag.textContent=l.label+" "+trendPrice(l.price);el.append(tag);}
+  const small=document.createElement("span");small.style.color="#64748b";small.textContent="判定截至 "+bars.at(-1).date;el.append(small);
+}
+function renderTrend(preserveView=false){
+  if(!historyPayload)return;
+  const code=$("trendTicker").value,info=historyPayload.tickers?.[code];
+  if(!info?.bars?.length){$("trendStatus").textContent=code+" 尚無歷史資料，請稍後重新整理。";return;}
+  const chart=$("trendChart"),same=trendCurrentCode===code;
+  const oldRange=preserveView&&same?currentXRange():null;
+  currentTrendBars=info.bars;trendCurrentCode=code;
+  const bars=currentTrendBars,x=bars.map(b=>b.date),maNs=[5,10,20,60,120,240];
+  trendMAAll=Object.fromEntries(maNs.map(n=>[n,calcMA(bars,n)]));
+  initTrendLayerControls();
+  const result=pScanPatterns(bars,"all");
+  const overlay=trendShowPattern?buildTrendPatternOverlay(bars,result):{shapes:[],annotations:[],levels:[]};
+  trendOverlayLevels=overlay.levels;trendPatternAnnotations=overlay.annotations;
+  updateTrendPatternSummary(result,bars);
+  trendReadDay(same&&bars.some(b=>b.date===trendSelectedDate)?trendSelectedDate:bars.at(-1).date);
   const isMobile=window.innerWidth<=820;
-  const chartMargin=isMobile?{l:0,r:0,t:16,b:30}:{l:52,r:64,t:30,b:42};
+  const initialRange=oldRange?oldRange.map(t=>new Date(t).toISOString()):initialTrendRange();
   const traces=[
-    {
-      type:"candlestick",name:"K線",x,
-      open:view.map(b=>b.open),high:view.map(b=>b.high),low:view.map(b=>b.low),close:view.map(b=>b.close),
-      increasing:{line:{color:"#d92d20"},fillcolor:"#d92d20"},
-      decreasing:{line:{color:"#07883f"},fillcolor:"#07883f"},
-      yaxis:"y",
-      hovertext:view.map(b=>b.date.replace(/^\d{4}-0?/, "").replace("-","/"))
-    },
-    {
-      type:"bar",name:"成交量",x,y:view.map(b=>b.volume),yaxis:"y2",
-      marker:{color:view.map(b=>b.close>=b.open?"rgba(217,45,32,.55)":"rgba(7,136,63,.55)")},
-      hovertemplate:"%{x|%-m/%-d}<br>成交量 %{y:,}<extra></extra>"
-    },
-    ...maNs.map(n=>({
-      type:"scatter",mode:"lines",name:"MA"+n,x,
-      y:view.map((b,j)=>maAll[n][startIndex+j]),
-      line:{width:n===10?2.2:1.25},
-      visible:"legendonly",
-      connectgaps:false,yaxis:"y",
-      hovertemplate:"%{x|%-m/%-d}<br>MA"+n+" %{y:.2f}<extra></extra>"
-    }))
+    {type:"candlestick",name:"K線",x,open:bars.map(b=>b.open),high:bars.map(b=>b.high),low:bars.map(b=>b.low),close:bars.map(b=>b.close),increasing:{line:{color:"#d92d20",width:1},fillcolor:"#d92d20"},decreasing:{line:{color:"#07883f",width:1},fillcolor:"#07883f"},yaxis:"y",hoverinfo:"none"},
+    {type:"bar",name:"成交量",x,y:bars.map(b=>b.volume),yaxis:"y2",marker:{color:bars.map(b=>b.close>=b.open?"rgba(217,45,32,.60)":"rgba(7,136,63,.60)")},hoverinfo:"none"},
+    ...maNs.map(n=>({type:"scatter",mode:"lines",name:"MA"+n,x,y:trendMAAll[n],line:{color:TREND_MA_COLORS[n],width:1.45},visible:trendVisibleMAs.has(n),connectgaps:false,yaxis:"y",hoverinfo:"none"}))
   ];
-  const layout={
-    margin:chartMargin,
-    paper_bgcolor:"#fff",plot_bgcolor:"#fff",
-    hovermode:"x unified",
-    dragmode:"pan",
-    showlegend:true,
-    legend:{orientation:"h",y:1.04,x:0},
-    xaxis:{
-      type:"date",domain:[0,1],rangeslider:{visible:false},showgrid:true,gridcolor:"#eef0f3",
-      rangebreaks:[{bounds:["sat","mon"]}],
-      range:initialRange||undefined,
-      tickformat:"%-m/%-d",
-      hoverformat:"%Y/%-m/%-d",
-      automargin:!isMobile,
-      tickangle:0,
-      ticklabeloverflow:"hide past domain"
-    },
-    yaxis:{
-      domain:[0.27,1],side:"right",showgrid:true,gridcolor:"#eef0f3",fixedrange:false,
-      automargin:!isMobile,ticklabelposition:isMobile?"inside":"outside",
-      ticks:"",ticklen:0,tickfont:{size:isMobile?11:12}
-    },
-    yaxis2:{
-      domain:[0,0.20],side:"right",showgrid:true,gridcolor:"#f3f4f6",fixedrange:false,
-      automargin:!isMobile,ticklabelposition:isMobile?"inside":"outside",
-      ticks:"",ticklen:0,tickfont:{size:isMobile?11:12}
-    },
-    shapes:auto.shapes,
-    annotations:[],
-    uirevision:code
-  };
-  const config={
-    responsive:true,displaylogo:false,displayModeBar:!isMobile,scrollZoom:true,editable:false,
-    modeBarButtonsToRemove:["lasso2d","select2d","drawline","drawopenpath","drawrect","eraseshape"]
-  };
-  const chart=$("trendChart");
+  const auto=trendShowStructure?autoTrendLines(bars):null;
+  const layout={margin:{l:9,r:isMobile?72:82,t:12,b:29},paper_bgcolor:"#fff",plot_bgcolor:"#fff",hovermode:"x",dragmode:"pan",showlegend:false,
+    xaxis:{type:"date",domain:[0,1],rangeslider:{visible:false},showgrid:true,gridcolor:"#eef0f3",rangebreaks:[{bounds:["sat","mon"]}],range:initialRange||undefined,tickformat:"%-m/%-d",hoverformat:"%Y/%-m/%-d",tickangle:0,tickfont:{size:10},ticklabeloverflow:"hide past domain",showspikes:true,spikemode:"across",spikesnap:"cursor",spikecolor:"#94a3b8",spikethickness:1},
+    yaxis:{domain:[.25,1],side:"right",showgrid:true,gridcolor:"#eef0f3",fixedrange:true,ticks:"",tickfont:{size:11},ticklabelposition:"outside"},
+    yaxis2:{domain:[0,.19],side:"right",showgrid:true,gridcolor:"#f3f4f6",fixedrange:true,ticks:"",tickfont:{size:10},ticklabelposition:"outside",tickformat:"~s"},
+    shapes:[...overlay.shapes,...(auto?.shapes||[])],annotations:overlay.annotations,uirevision:code};
+  const config={responsive:true,displaylogo:false,displayModeBar:false,scrollZoom:true,editable:false};
   const p=trendInitialized?Plotly.react(chart,traces,layout,config):Plotly.newPlot(chart,traces,layout,config);
   Promise.resolve(p).then(()=>{
     trendInitialized=true;
     if(!trendListenerBound){
-      chart.on("plotly_relayout",ev=>{
-        if(trendAutoScaling) return;
-        const keys=Object.keys(ev||{});
-        if(keys.some(k=>k.startsWith("xaxis.range")||k==="xaxis.autorange")){
-          updateTrendDateTicks();
-          scheduleTrendAutoscale();
-        }
-      });
+      chart.on("plotly_relayout",ev=>{if(trendAutoScaling)return;const keys=Object.keys(ev||{});if(keys.some(k=>k.startsWith("xaxis.range")||k==="xaxis.autorange")){updateTrendDateTicks();scheduleTrendAutoscale();}});
+      const pick=ev=>{const day=ev?.points?.[0]?.x;if(day)trendReadDay(String(day).slice(0,10));};
+      chart.on("plotly_hover",pick);chart.on("plotly_click",pick);
+      // Tap the plot to choose the nearest actual trading bar even if the tap
+      // lands in the gap or volume pane. Dragging does not change the selection.
+      let down=null;
+      chart.addEventListener("pointerdown",e=>{down={x:e.clientX,y:e.clientY};},{passive:true});
+      chart.addEventListener("pointerup",e=>{if(!down||Math.hypot(e.clientX-down.x,e.clientY-down.y)>8){down=null;return;}down=null;const axis=chart._fullLayout?.xaxis;if(!axis?.p2d)return;const rect=chart.getBoundingClientRect();const px=e.clientX-rect.left-axis._offset;if(px<0||px>axis._length)return;const date=dateMs(axis.p2d(px));if(!Number.isFinite(date))return;const vs=visibleTrendBars();if(vs.length)trendReadDay(vs.reduce((best,b)=>Math.abs(dateMs(b.date)-date)<Math.abs(dateMs(best.date)-date)?b:best).date);},{passive:true});
       trendListenerBound=true;
     }
     bindTrendPinch();
-    bindTrendCursorPrice();
-    setTimeout(()=>{
-      Plotly.Plots.resize(chart);
-      updateTrendDateTicks();
-      scheduleTrendAutoscale();
-    },50);
+    setTimeout(()=>{Plotly.Plots.resize(chart);updateTrendDateTicks();scheduleTrendAutoscale();},50);
   });
-  const lineText=auto.summary.length?auto.summary.join("、"):"目前沒有找到足夠明確的切線";
-  const structureMD=auto.activeStartDate?auto.activeStartDate.slice(5).replace(/^0/,"").replace("-","/").replace("/0","/"):"--";
-  $("trendStatus").textContent=info.name+" "+code+"｜目前結構起點 "+structureMD+"｜"+lineText;
+  $("trendStatus").textContent=info.name+" "+code+"｜日K與成交量｜"+(auto?auto.summary.join("、"):"MA5／20／60 預設顯示；型態沿用原判定");
 }
 async function initTrendTab(){
   try{
