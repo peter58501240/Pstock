@@ -23,7 +23,7 @@ from trade_quality import assess_quality, quality_score, run_self_test as qualit
 from staged_retest import apply_staged_retest, scan_retest
 from history_integrity import (
     recent_continuous_history, recent_reference_is_verified,
-    refresh_prices, clean_reference_days, VERIFIED_CLOSURES, self_test as history_self_test
+    refresh_prices, clean_reference_days, missing_volume_days, valid_bar, VERIFIED_CLOSURES, self_test as history_self_test
 )
 
 TZ = timezone(timedelta(hours=8))
@@ -361,16 +361,22 @@ def fetch_yahoo(stock, price_basis=None):
     adj = ((result.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose") or []
     factors = {}
     bars = []
+    volumes = quote.get("volume")
+    if not isinstance(volumes, list):
+        volumes = []
     for i, stamp in enumerate(timestamps):
         try:
-            v = [num((quote.get(k) or [])[i]) for k in ("open", "high", "low", "close", "volume")]
-            if any(z is None for z in v[:4]):
+            v = [num((quote.get(k) or [])[i]) for k in ("open", "high", "low", "close")]
+            if any(z is None for z in v):
                 continue
-            o, h, lo, c, volume = v
+            o, h, lo, c = v
+            volume = num(volumes[i]) if i < len(volumes) else None
+            # Unknown or malformed share counts are not zero-volume sessions.
+            volume = int(volume) if volume is not None and volume >= 0 and volume.is_integer() else None
             if c <= 0 or h < max(o, c, lo) or lo > min(o, c, h):
                 continue
             day = datetime.fromtimestamp(stamp, TZ).date().isoformat()
-            bars.append([day, round(o, 4), round(h, 4), round(lo, 4), round(c, 4), int(volume or 0)])
+            bars.append([day, round(o, 4), round(h, 4), round(lo, 4), round(c, 4), volume])
             if price_basis is not None and i < len(adj):
                 adjusted = num(adj[i])
                 if adjusted is not None and adjusted > 0:
@@ -688,36 +694,102 @@ def update_cached_official_quotes(history, all_market_stocks):
     return updated
 
 
-def fetch_reference_calendar(trade_day):
-    """Obtain independent market trading dates from two liquid benchmarks.
+# The existing minimum remains 70 consecutive sessions per stock. When a
+# reference date is ambiguous, protect every fixed daily lookback: swing/ABC
+# resistance uses 90 prior-index candidates + two preceding neighbours (92
+# bars); the opportunity branch calls that function on bars[:-1] (93 bars).
+# EMA also consumes the whole available contiguous tail. Do not cut a healthy
+# calendar to either 70 or 93; restart that tail only at an unresolved date.
+DAILY_CALENDAR_LOOKBACK = 93
 
-    Never infer trading sessions from weekdays: exchange holidays are variable.
-    Both TWSE/TPEx use the same ordinary stock trading calendar in this
-    strategy's daily timeframe. A missing reference stops the quality gate.
+
+def fetch_reference_calendar(trade_day, *, audit=None):
+    """Return the full *verified* calendar; record uncertainty separately.
+
+    The official trade_day proves a market session, positive benchmark volume
+    proves historical sessions, and VERIFIED_CLOSURES proves named closures.
+    Zero/null volume alone proves neither a market-wide open nor a closure.
+    Keep such dates as explicit uncertainty barriers, never compressed sessions.
+    No new historical calendar API or weekday inference is introduced.
     """
     if trade_day in VERIFIED_CLOSURES:
         raise RuntimeError("官方快照日期落於已確認休市日")
     dates = {trade_day}
     sources = []
     errors = []
+    uncertain = {}
     for code in ("2330", "0050"):
         try:
             bars = fetch_yahoo({"code": code, "market": "上市"})
+            for row in bars:
+                if (not valid_bar(row, allow_missing_volume=True)
+                        or row[0] > trade_day):
+                    continue
+                volume = row[5]
+                if volume is None or float(volume) == 0:
+                    uncertain.setdefault(row[0], {})[code] = "missing" if volume is None else "zero"
             reference = clean_reference_days(bars, trade_day)
             if len(reference) < MIN_BARS:
                 raise ValueError("歷史交易日曆不足 70 日")
-            newest = datetime.strptime(reference[-1], "%Y-%m-%d").date()
-            asof = datetime.strptime(trade_day, "%Y-%m-%d").date()
-            if not recent_reference_is_verified(newest.isoformat(), trade_day):
+            if not recent_reference_is_verified(reference[-1], trade_day):
                 raise ValueError(
                     "基準股日期落後，最近可能存在未驗證交易日；禁止直接拼接今日行情")
             dates.update(reference)
             sources.append(code)
         except Exception as exc:
             errors.append(f"交易日曆 {code} 取得失敗：{exc}")
+    verified = sorted(dates)
+    unresolved = sorted(set(uncertain) - dates - VERIFIED_CLOSURES)
+    # Retain earlier verified dates for audit and official-action queries. No
+    # consumer of consecutive sessions may bridge the last unresolved date.
+    safe = [d for d in verified if not unresolved or d > unresolved[-1]]
+    details = [{"date": d, "references": uncertain[d],
+                "resolution": ("verified_closed" if d in VERIFIED_CLOSURES else
+                               "official_snapshot" if d == trade_day else
+                               "positive_reference" if d in dates else "unresolved")}
+               for d in sorted(uncertain)]
+    blocked = bool(unresolved and len(safe) < DAILY_CALENDAR_LOOKBACK)
+    if audit is not None:
+        audit.update({"status": "blocked" if blocked or not sources or len(dates)<MIN_BARS else
+                                 "limited_history" if unresolved else "ready",
+                      "minimum_stock_sessions": MIN_BARS,
+                      "daily_fixed_lookback": DAILY_CALENDAR_LOOKBACK,
+                      "verified_sessions": len(verified),
+                      "safe_sessions": len(safe),
+                      "safe_start": safe[0] if safe else None,
+                      "safe_end": safe[-1] if safe else None,
+                      "unresolved_dates": unresolved,
+                      "volume_date_evidence": details})
+    if blocked:
+        raise RuntimeError("交易日曆成交量缺漏或零量缺乏開休市證據，無法驗證交易日："
+                           + "、".join(unresolved)
+                           + f"；最近完整 {len(safe)} 日，固定日線區間需 {DAILY_CALENDAR_LOOKBACK} 日")
     if not sources or len(dates) < MIN_BARS:
         raise RuntimeError("無法取得可信交易日曆，停止選股評分")
-    return sorted(dates), sources, errors
+    if unresolved:
+        errors.append("交易日曆較舊日期未驗證：" + "、".join(unresolved)
+                      + f"；當日使用最近完整 {len(safe)} 日，歷史回放不得跨越缺口")
+    return verified, sources, errors
+
+
+def limit_calendar_replay(result, audit):
+    """Keep the replay's original status/metrics and disclose its safe scope.
+
+    This is applied only when a calendar gap actually shortened the input.
+    A failed replay still has its own status; it cannot erase today's list.
+    """
+    if not audit.get("unresolved_dates"):
+        return result
+    scope = {"status":"limited", "unresolved_dates":audit["unresolved_dates"],
+             "verified_sessions":audit["verified_sessions"], "used_sessions":audit["safe_sessions"],
+             "first":audit["safe_start"], "last":audit["safe_end"]}
+    note = ("交易日曆較舊缺口：" + "、".join(scope["unresolved_dates"])
+            + f"；僅使用最後缺口後 {scope['used_sessions']} 個已驗證交易日"
+              "，較早訊號、暖機或持倉期間可能不足，不與完整期間直接比較。")
+    # The sensitivity renderer uses `limits`; other reports use `limitations`.
+    key = "limits" if "limits" in result and "limitations" not in result else "limitations"
+    return {**result, "calendar_scope":scope,
+            key: (result.get(key) or "") + note}
 
 
 def avg(vals):
@@ -1011,7 +1083,7 @@ def run():
               "scanned": 0, "candidates": [], "observations": [], "classic_candidates": [],
               "entry_summary": {}, "entry_exclusions": [],
               "classic_total": 0, "insufficient_history": [],
-              "history_gaps": [], "history_unavailable": [],
+              "history_gaps": [], "history_unavailable": [], "history_volume_missing": [],
               "history_refresh": {}, "calendar_sources": [],
               "warnings": [], "errors": []}
     try:
@@ -1036,7 +1108,14 @@ def run():
         report["research_liquid"] = 0
         # An independent exchange calendar is mandatory. Neither length-only
         # tests nor two distant snapshot dates can prove a continuous series.
-        calendar, sources, calendar_warnings = fetch_reference_calendar(trade_day)
+        calendar_audit = report["calendar_audit"] = {}
+        calendar, sources, calendar_warnings = fetch_reference_calendar(trade_day, audit=calendar_audit)
+        # Preserve the full verified calendar for official-action audit; daily
+        # and historical consecutive calculations use a safe suffix only when
+        # an explicitly unresolved date exists. With no gap the input is identical.
+        unresolved = calendar_audit.get("unresolved_dates", [])
+        daily_calendar = [d for d in calendar if not unresolved or d > unresolved[-1]]
+        replay_calendar = daily_calendar
         report["calendar_sources"] = sources
         report["warnings"].extend(calendar_warnings)
 
@@ -1057,7 +1136,7 @@ def run():
         reused_same_day = set()
         for stock in eligible:
             code = stock["code"]
-            status, tail, _ = recent_continuous_history(history.get(code, []), calendar, trade_day, min_bars=MIN_BARS)
+            status, tail, _ = recent_continuous_history(history.get(code, []), daily_calendar, trade_day, min_bars=MIN_BARS)
             adjusted, _ = adjusted_signal_bars(tail, cached_basis.get(code)) if status == "ready" else (None, None)
             if adjusted is not None:
                 reused_same_day.add(code)
@@ -1103,10 +1182,18 @@ def run():
             if not bars:
                 report["history_unavailable"].append(code)
                 continue
+            # The official snapshot is verified for this stock/date and already
+            # replaces the latest complete OHLCV row. Do not guess older volume
+            # from a legacy cache whose zero/positive share-count provenance is unknown.
             bars = upsert_bar(bars, stock)
             history[code] = bars
             status, continuous, gaps = recent_continuous_history(
-                bars, calendar, trade_day, min_bars=MIN_BARS)
+                bars, daily_calendar, trade_day, min_bars=MIN_BARS)
+            missing = missing_volume_days(bars)
+            if missing:
+                report["history_volume_missing"].append({
+                    "code":code, "name":stock["name"], "dates":missing,
+                    "history_status":status, "continuous_bars":len(continuous)})
             if status != "ready":
                 if status == "short":
                     report["insufficient_history"].append({
@@ -1249,21 +1336,25 @@ def run():
             print("Opportunity lab "+json.dumps(diagnostics, ensure_ascii=False), flush=True)
             print("Old gate diagnostics "+json.dumps(report["opportunity_lab"]["old_diagnostics"], ensure_ascii=False), flush=True)
             try:
-                comparison = lab.replay(history, stocks, calendar, evaluate, rank_candidates,
+                comparison = lab.replay(history, stocks, replay_calendar, evaluate, rank_candidates,
                                         research_prefilter, research_liquidity, legacy_liquidity)
+                comparison = limit_calendar_replay(comparison, calendar_audit)
                 report["opportunity_lab"]["replay"] = comparison
                 print("Opportunity replay "+json.dumps(comparison, ensure_ascii=False), flush=True)
             except Exception as exc:
-                report["opportunity_lab"]["replay"] = {"status":"error","error":str(exc)}
+                report["opportunity_lab"]["replay"] = limit_calendar_replay({"status":"error","error":str(exc)}, calendar_audit)
             try:
-                execution = validation.replay(history, stocks, calendar, research_prefilter,
+                execution = validation.replay(history, stocks, replay_calendar, research_prefilter,
                                               research_liquidity, legacy_liquidity)
+                execution = limit_calendar_replay(execution, calendar_audit)
+                if "followup" in execution:
+                    execution["followup"] = limit_calendar_replay(execution["followup"], calendar_audit)
                 report["opportunity_lab"]["execution_replay"] = execution
                 # Keep logs compact: daily full cohort comparison is in the JSON report.
                 print("Conditional replay "+json.dumps({k:v for k,v in execution.items() if k!="followup"}, ensure_ascii=False), flush=True)
                 print("Rolling followup "+json.dumps(execution.get("followup",{}).get("groups",{}), ensure_ascii=False), flush=True)
             except Exception as exc:
-                report["opportunity_lab"]["execution_replay"] = {"status":"error","error":str(exc)}
+                report["opportunity_lab"]["execution_replay"] = limit_calendar_replay({"status":"error","error":str(exc)}, calendar_audit)
                 print("Conditional replay error "+str(exc), flush=True)
         except Exception as exc:
             report["opportunity_lab"] = {"status":"error","error":str(exc)}
@@ -1273,6 +1364,13 @@ def run():
         try:
             import swing_benchmark as swing
             swing_rows = swing.select(lab_inputs)
+            # Publish today independently of all historical research.
+            benchmark = {
+                "version": swing.VERSION, "status": "ready",
+                "evaluated": len(lab_inputs), "qualified": len(swing_rows),
+                "confirmed": sum(x["ready"] for x in swing_rows),
+                "candidates": swing_rows[:10]}
+            report["swing_benchmark"] = benchmark
             # Same verified cohort for both arms: compare today’s default EOD list.
             try:
                 raw_rows = swing.select(basis_raw_inputs)
@@ -1301,26 +1399,30 @@ def run():
             # compact except for unresolved anomalies needed for reconciliation.
             log_audit={**report["price_basis_audit"],"official_action_audit":{k:v for k,v in official_audit.items() if k!="non_cash_events"}}
             print("Price basis audit "+json.dumps(log_audit,ensure_ascii=False),flush=True)
-            benchmark = {
-                "version": swing.VERSION, "status": "ready",
-                "evaluated": len(lab_inputs), "qualified": len(swing_rows),
-                "confirmed": sum(x["ready"] for x in swing_rows),
-                "candidates": swing_rows[:10],
-                "replay": swing.replay(history, stocks, calendar, research_prefilter,
-                                      research_liquidity, legacy_liquidity)}
-            report["swing_benchmark"] = benchmark
+            try:
+                benchmark["replay"] = swing.replay(history, stocks, replay_calendar, research_prefilter,
+                                                  research_liquidity, legacy_liquidity)
+                benchmark["replay"] = limit_calendar_replay(benchmark["replay"], calendar_audit)
+            except Exception as exc:
+                benchmark["replay"] = limit_calendar_replay({"status":"error","error":str(exc)}, calendar_audit)
+                print("EOD swing replay error: "+str(exc), flush=True)
             try:
                 import swing_sensitivity as sensitivity
-                audit = sensitivity.replay(history, stocks, calendar, research_prefilter,
+                audit = sensitivity.replay(history, stocks, replay_calendar, research_prefilter,
                                            research_liquidity, legacy_liquidity)
+                audit = limit_calendar_replay(audit, calendar_audit)
                 benchmark["sensitivity"] = audit
                 print("Swing sensitivity "+json.dumps(audit, ensure_ascii=False), flush=True)
             except Exception as exc:
-                benchmark["sensitivity"] = {"status":"error","error":str(exc)}
+                benchmark["sensitivity"] = limit_calendar_replay({"status":"error","error":str(exc)}, calendar_audit)
                 print("Swing sensitivity error "+str(exc), flush=True)
             print("EOD swing "+json.dumps({k:v for k,v in benchmark.items() if k not in ("candidates","sensitivity")}, ensure_ascii=False), flush=True)
         except Exception as exc:
-            report["swing_benchmark"] = {"status":"error","error":str(exc)}
+            if report.get("swing_benchmark", {}).get("status") == "ready":
+                # A later diagnostic/logging failure must not erase a valid list.
+                report["swing_benchmark"]["diagnostics_error"] = str(exc)
+            else:
+                report["swing_benchmark"] = {"status":"error","error":str(exc)}
             print("EOD swing error "+str(exc), flush=True)
 
         fresh = len(dates) == 2 and all(x == trade_day for x in dates.values())
@@ -1329,6 +1431,10 @@ def run():
             report["warnings"].append(
                 f"完整交易日序列僅 {report['history_ready']}／{report['eligible']} 檔"
                 f"（{coverage:.0%}），未通過者不參與排名")
+        if report["history_volume_missing"]:
+            report["warnings"].append(
+                f"{len(report['history_volume_missing'])} 檔歷史成交量缺漏（非零量）；"
+                "含缺量的日K不得進入連續策略序列，明細見 history_volume_missing")
         if report["history_gaps"]:
             report["warnings"].append(
                 f"{len(report['history_gaps'])} 檔發現交易日缺漏，已排除其策略計算")
@@ -1506,6 +1612,10 @@ def self_test():
     finally:
         CACHE_PATH = old_cache_path
     assert evaluate({"code": "3718", "date": short[-1][0], "name": "測試"}, short) is None
+    # CI exercises the same offline regression as the acceptance preview.
+    import sys
+    from test_screener_stability import run_self_test as stability_self_test
+    assert stability_self_test(sys.modules[__name__])
     print("SELF TEST PASS")
 
 

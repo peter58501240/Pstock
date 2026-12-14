@@ -26,21 +26,38 @@ def clean_reference_days(bars, trade_day):
                    and float(b[5]) > 0})
 
 
-def valid_bar(row):
+def valid_bar(row, *, allow_missing_volume=False):
+    """Missing volume is allowed only when storing a partial source row.
+
+    The default remains strict for indicators, calendars and execution.
+    A genuine numeric zero is not missing.
+    """
     if not isinstance(row, (list, tuple)) or len(row) != 6:
         return False
     if not isinstance(row[0], str) or len(row[0]) != 10:
         return False
     try:
         date.fromisoformat(row[0])
-        o, high, low, close, volume = (float(v) for v in row[1:])
-        return (all(math.isfinite(v) for v in (o, high, low, close, volume))
+        o, high, low, close = (float(v) for v in row[1:5])
+        if row[5] is None:
+            volume_ok = allow_missing_volume
+        else:
+            volume = float(row[5])
+            volume_ok = math.isfinite(volume) and volume >= 0
+        return (all(math.isfinite(v) for v in (o, high, low, close))
                 and o > 0 and close > 0 and low > 0
                 and high >= max(o, close, low)
                 and low <= min(o, close, high)
-                and volume >= 0)
+                and volume_ok)
     except (TypeError, ValueError, OverflowError):
         return False
+
+
+def missing_volume_days(bars):
+    """Dates with usable OHLC but explicitly unknown volume (not legacy zero)."""
+    return sorted({b[0] for b in bars
+                   if isinstance(b, (list, tuple)) and len(b) == 6
+                   and b[5] is None and valid_bar(b, allow_missing_volume=True)})
 
 
 def recent_continuous_history(bars, market_calendar, trade_day, min_bars=70):
@@ -126,8 +143,10 @@ def refresh_prices(eligible, history, fetcher, limit, cursor="", workers=4):
             stock = futures[task]
             try:
                 bars = task.result()
-                if not bars or not all(valid_bar(b) for b in bars):
+                if not bars or not all(valid_bar(b, allow_missing_volume=True) for b in bars):
                     raise ValueError("歷史日 K 無效或為空")
+                # Keep explicit null-volume rows for audit and future repair.
+                # Never fall back to a legacy zero just because Yahoo is missing volume.
                 history[stock["code"]] = bars
                 refreshed.add(stock["code"])
             except Exception as exc:
