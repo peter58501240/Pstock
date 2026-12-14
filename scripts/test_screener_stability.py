@@ -82,6 +82,160 @@ def run_fixture(rs, *, fail_replay, include_missing=False, references=None, repl
         cache=rs.cache_read()[0]
         return report,cache
 
+
+def timestamp_calendar_test(rs):
+    """Feed actual Yahoo JSON shape, not already-parsed daily bars."""
+    end = date.fromisoformat(fixture_bars()[-1][0])
+    days = sorted((end-timedelta(days=i)).isoformat() for i in range(200)
+                  if (end-timedelta(days=i)).weekday()<5)[-120:]
+    assert len(days)==120
+    day, gap = days[-1], days[-10]
+    subject = [[d,100,111,99,110 if d==gap else 100,1_000_000] for d in days]
+
+    def refs(indices=(), codes=("2330","0050")):
+        out = {k:[[d,50,51,49,50,1_000_000] for d in days] for k in ("2330","0050")}
+        for code in codes:
+            for i in indices:
+                out[code][i][1:] = [None]*5
+        return out
+
+    def calendar_for(rows, trade_day=day):
+        audit = {}
+        def feed(url, **kw):
+            return yahoo_fixture(rs, rows[url.split('/chart/')[1].split('.')[0]])
+        with patch.object(rs,"get_json",feed):
+            try:
+                calendar,_,_ = rs.fetch_reference_calendar(trade_day,audit=audit)
+            except RuntimeError as exc:
+                return None,audit,str(exc)
+        return calendar,audit,None
+
+    def signature(report):
+        return {k:v for k,v in report["swing_benchmark"].items()
+                if k not in ("replay","sensitivity")}
+
+    normal_rows = refs()
+    normal_cal, audit, error = calendar_for(normal_rows)
+    assert normal_cal==days and audit["status"]=="ready" and error is None
+    normal, _ = run_fixture(rs,fail_replay=False,references=normal_rows,full_stock_history=True)
+    assert normal["status"]=="ready"
+    assert (normal["swing_benchmark"]["qualified"],normal["swing_benchmark"]["confirmed"])==(12,6)
+    cases = {"timestamp-normal":normal}
+    # Codex reproduction: a complete third stock's 110 close must not disappear.
+    for name, rows in (("normal", normal_rows),("single-empty",refs((-10,), ("2330",)))):
+        calendar,audit,error = calendar_for(rows)
+        assert calendar==days and audit["status"]=="ready" and error is None
+        status,tail,_ = hi.recent_continuous_history(subject,calendar,day)
+        assert status=="ready" and len(tail)==120 and mean(b[4] for b in tail[-20:])==100.5
+        if name=="single-empty":
+            assert audit["volume_date_evidence"]==[{"date":gap,"references":{"2330":"missing_ohlc"},"resolution":"positive_reference"}]
+            single,_=run_fixture(rs,fail_replay=False,references=rows,full_stock_history=True)
+            assert signature(single)==signature(normal)
+            cases["timestamp-single-empty"]=single
+    dual = refs((-10,))
+    calendar,audit,error = calendar_for(dual)
+    assert calendar is None and audit["status"]=="blocked" and audit["safe_sessions"]==9
+    assert audit["unresolved_dates"]==[gap] and gap in error
+    assert audit["volume_date_evidence"]==[{"date":gap,"references":{"2330":"missing_ohlc","0050":"missing_ohlc"},"resolution":"unresolved"}]
+    # Timestamp metadata must never turn into an actual candle or price factor.
+    st = {"code":"2330","market":"上市"}; missing_dates=set(); basis={}
+    with patch.object(rs,"get_json",lambda *a,**kw:yahoo_fixture(rs,dual["2330"])):
+        plain=rs.fetch_yahoo(st)
+        parsed=rs.fetch_yahoo(st,basis,reference_gaps=missing_dates)
+    assert parsed==plain and len(parsed)==119 and missing_dates=={gap}
+    assert gap not in basis["2330"][0] and all(b[0]!=gap for b in parsed)
+    # A complete array shorter than timestamps is also evidence of missing OHLC.
+    short = yahoo_fixture(rs,normal_rows["2330"])
+    short["chart"]["result"][0]["indicators"]["quote"][0]["close"].pop()
+    trailing=set()
+    with patch.object(rs,"get_json",lambda *a,**kw:short):
+        assert len(rs.fetch_yahoo(st,reference_gaps=trailing))==119
+    assert trailing=={day}
+    # Timestamp dates preceding the retained 260 valid bars must not be
+    # misclassified just because the valid-bar return value is truncated.
+    long_days=[(date.fromisoformat(days[0])-timedelta(days=i)).isoformat()
+               for i in range(200,0,-1)]+days
+    long_rows=[[d,50,51,49,50,1_000_000] for d in long_days]
+    truncated=set()
+    with patch.object(rs,"get_json",lambda *a,**kw:yahoo_fixture(rs,long_rows)):
+        assert len(rs.fetch_yahoo(st,reference_gaps=truncated))==260
+    assert not truncated
+    # Exact boundaries, contiguous gaps, and the first source day.
+    for name, indices, safe_count, blocked in (
+        ("dual-empty",(-10,),9,True),
+        ("consecutive-recent",(-11,-10),9,True),
+        ("window-first",(0,),119,False),
+        ("consecutive-old",(-95,-94),93,False),
+        ("boundary-93",(-94,),93,False),
+        ("boundary-92",(-93,),92,True),
+    ):
+        rows = refs(indices); calls={}; inputs=[]
+        report,cache = run_fixture(rs,fail_replay=False,references=rows,
+                                  full_stock_history=True,replay_calendars=calls,daily_inputs=inputs)
+        a=report["calendar_audit"]; expected=sorted(days[i] for i in indices)
+        assert a["safe_sessions"]==safe_count and a["unresolved_dates"]==expected
+        assert all(x["resolution"]=="unresolved" and set(x["references"].values())=={"missing_ohlc"} for x in a["volume_date_evidence"])
+        if blocked:
+            assert report["status"]=="unavailable" and a["status"]=="blocked"
+            assert "swing_benchmark" not in report and not calls and not inputs
+            assert all(d in "".join(report["errors"]) for d in expected)
+        else:
+            assert report["status"]=="ready" and a["status"]=="limited_history"
+            assert signature(report)==signature(normal)
+            assert len(calls)==4 and all(v==days[-safe_count:] for v in calls.values())
+            assert len(inputs)==12 and all(ds==days[-safe_count:] for _,ds in inputs)
+            assert all(len(v)==120 for v in cache.values())
+            assert report["swing_benchmark"]["replay"]["calendar_scope"]["used_sessions"]==safe_count
+            assert report["swing_benchmark"]["replay"]["calendar_scope"]["status"]=="limited"
+        cases["timestamp-"+name]=report
+    # An exact official snapshot establishes the last session, even if both
+    # reference bars are blank. It does not insert a fictitious benchmark bar.
+    latest = refs((-1,))
+    calendar,audit,error = calendar_for(latest)
+    assert calendar==days and error is None and audit["status"]=="ready"
+    assert audit["volume_date_evidence"]==[{"date":day,"references":{"2330":"missing_ohlc","0050":"missing_ohlc"},"resolution":"official_snapshot"}]
+    opened,_=run_fixture(rs,fail_replay=False,references=latest,full_stock_history=True)
+    assert signature(opened)==signature(normal) and opened["market_date"]==day
+    cases["timestamp-latest-official"]=opened
+    # trade_day is obtained ONLY from official snapshots in run(). Without
+    # any snapshot, a Yahoo timestamp cannot declare today a trading session.
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+        def forbidden(*a,**kw):
+            raise AssertionError("no official snapshot: must not start selection")
+        for key,value in (("OUTPUT",Path(tmp)/"screener.json"),("CACHE_PATH",Path(tmp)/"cache.gz"),
+                          ("fetch_snapshots",lambda:({}, {}, ["fixture official unavailable"])),
+                          ("fetch_reference_calendar",forbidden),("get_json",forbidden)):
+            stack.enter_context(patch.object(rs,key,value))
+        with contextlib.redirect_stdout(io.StringIO()):
+            unavailable=rs.run()
+        assert unavailable["status"]=="unavailable" and unavailable["market_date"] is None
+        assert "swing_benchmark" not in unavailable and not rs.CACHE_PATH.exists()
+        assert json.loads(rs.OUTPUT.read_text())==unavailable
+    cases["timestamp-no-official"]=unavailable
+    # Stale snapshots can only produce a report for their actual earlier date.
+    # Feed a later all-null timestamp from both sources; it must not become
+    # the report date or a fabricated K. The previous official day is unchanged.
+    next_day=(end+timedelta(days=1)).isoformat()
+    stale_rows=refs()
+    for rows in stale_rows.values(): rows.append([next_day,None,None,None,None,None])
+    stale, _ = run_fixture(rs,fail_replay=False,references=stale_rows,full_stock_history=True)
+    assert stale["market_date"]==day and stale["market_date"]!=next_day
+    assert stale["calendar_audit"]["safe_end"]==day and signature(stale)==signature(normal)
+    cases["timestamp-stale-official"]=stale
+    # Verified closures still override timestamp-only observations.
+    closure=sorted(hi.VERIFIED_CLOSURES)[0]
+    end2=date.fromisoformat(closure)+timedelta(days=5)
+    closure_days=sorted((end2-timedelta(days=i)).isoformat() for i in range(200)
+                        if (end2-timedelta(days=i)).weekday()<5)[-120:]
+    closed={k:[[d,None,None,None,None,None] if d in hi.VERIFIED_CLOSURES else
+               [d,50,51,49,50,1_000_000] for d in closure_days] for k in ("2330","0050")}
+    calendar,audit,error=calendar_for(closed,closure_days[-1])
+    assert error is None and calendar==[d for d in closure_days if d not in hi.VERIFIED_CLOSURES]
+    assert not audit["unresolved_dates"] and all(x["resolution"]=="verified_closed" for x in audit["volume_date_evidence"])
+    print("TIMESTAMP CALENDAR SELF TEST PASS: 120/100.5 single; dual blocked; consecutive; first; 93/92; official/latest/stale; closure; no fake bars/factors")
+    return cases
+
+
 def run_self_test(rs, preview_dir=None):
     """Exercise real parser, gzip cache, production run/select, and error isolation.
 
@@ -161,10 +315,10 @@ def run_self_test(rs, preview_dir=None):
     assert all(x["code"]!="2199" for x in mixed["swing_benchmark"]["candidates"])
     # Calendar must not compress away a missing-volume market session if both
     # benchmark feeds have no positive-volume proof of that date.
-    with patch.object(rs,"fetch_yahoo",lambda s:parsed if s["code"]=="2330" else bars):
+    with patch.object(rs,"fetch_yahoo",lambda s,**kw:parsed if s["code"]=="2330" else bars):
         calendar,_,_=rs.fetch_reference_calendar(dates[-1])
         assert calendar==dates
-    with patch.object(rs,"fetch_yahoo",lambda _:parsed):
+    with patch.object(rs,"fetch_yahoo",lambda _,**kw:parsed):
         try:
             rs.fetch_reference_calendar(dates[-1])
         except RuntimeError as exc:
@@ -195,7 +349,7 @@ def run_self_test(rs, preview_dir=None):
     old_refs=refs_at(-200,None)
     old_date=ref_dates[-200]
     old_audit={}
-    with patch.object(rs,"fetch_yahoo",lambda st:old_refs[st["code"]]):
+    with patch.object(rs,"fetch_yahoo",lambda st,**kw:old_refs[st["code"]]):
         full,src,warnings=rs.fetch_reference_calendar(dates[-1],audit=old_audit)
     assert full==[d for d in ref_dates if d!=old_date] and len(full)==239
     assert old_audit["safe_sessions"]==199 and old_audit["unresolved_dates"]==[old_date]
@@ -264,7 +418,7 @@ def run_self_test(rs, preview_dir=None):
         raise AssertionError("bad closure fixture end")
     close_rows=[[d,50,51,49,50,0 if d in hi.VERIFIED_CLOSURES else 1_000_000] for d in cd]
     closure_audit={}
-    with patch.object(rs,"fetch_yahoo",lambda _:close_rows):
+    with patch.object(rs,"fetch_yahoo",lambda _,**kw:close_rows):
         closed_calendar,_,_=rs.fetch_reference_calendar(cd[-1],audit=closure_audit)
     assert closed_calendar==[d for d in cd if d not in hi.VERIFIED_CLOSURES]
     assert not closure_audit["unresolved_dates"] and all(x["resolution"]=="verified_closed" for x in closure_audit["volume_date_evidence"])
@@ -272,6 +426,7 @@ def run_self_test(rs, preview_dir=None):
                     "calendar-old-replay-error":old_error,"calendar-old-zero":old_zero,
                     "calendar-recent-zero":zero_blocked,"calendar-official-open":zero_open}
     print("CALENDAR SELF TEST PASS: 240/239 verified, 199 safe; 12 qualified/6 confirmed, unchanged top10; 93-bar boundary; zero/open/closure; replay scoped")
+    calendar_cases.update(timestamp_calendar_test(rs))
     if preview_dir is not None:
         p=Path(preview_dir); (p/"data").mkdir(parents=True,exist_ok=True)
         # Same production JSON and actual page entry, but clearly synthetic data.

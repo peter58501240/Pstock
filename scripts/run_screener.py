@@ -345,7 +345,7 @@ def cache_write(history, refresh_cursor, price_basis=None):
     tmp.replace(CACHE_PATH)
 
 
-def fetch_yahoo(stock, price_basis=None):
+def fetch_yahoo(stock, price_basis=None, *, reference_gaps=None):
     code, market = stock["code"], stock["market"]
     suffix = "TW" if market == "上市" else "TWO"
     now = int(time.time())
@@ -365,6 +365,15 @@ def fetch_yahoo(stock, price_basis=None):
     if not isinstance(volumes, list):
         volumes = []
     for i, stamp in enumerate(timestamps):
+        # Calendar-only evidence: a timestamp is not proof of an open market.
+        # Keep its date even when the quote arrays are blank or truncated.
+        if reference_gaps is not None:
+            try:
+                if isinstance(stamp, bool):
+                    continue
+                reference_gaps.add(datetime.fromtimestamp(stamp, TZ).date().isoformat())
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
         try:
             v = [num((quote.get(k) or [])[i]) for k in ("open", "high", "low", "close")]
             if any(z is None for z in v):
@@ -383,6 +392,12 @@ def fetch_yahoo(stock, price_basis=None):
                     factors[day] = (c, adjusted / c)
         except (IndexError, TypeError, ValueError):
             continue
+    if reference_gaps is not None:
+        # Compare against all parsed rows, before the 260-bar retention limit.
+        # Usable OHLC with null/zero volume is handled by the existing calendar
+        # rules. A missing OHLC date stays separate from the actual K-line list.
+        reference_gaps.difference_update(b[0] for b in bars
+                                         if valid_bar(b, allow_missing_volume=True))
     # A recently listed stock can have a perfectly valid short history.
     # Retain it and let later official daily bars accumulate until MIN_BARS.
     if len(bars) < 2:
@@ -708,8 +723,8 @@ def fetch_reference_calendar(trade_day, *, audit=None):
 
     The official trade_day proves a market session, positive benchmark volume
     proves historical sessions, and VERIFIED_CLOSURES proves named closures.
-    Zero/null volume alone proves neither a market-wide open nor a closure.
-    Keep such dates as explicit uncertainty barriers, never compressed sessions.
+    Zero/null volume or a timestamp without usable OHLC proves neither open
+    nor closure. Keep such dates as explicit uncertainty barriers.
     No new historical calendar API or weekday inference is introduced.
     """
     if trade_day in VERIFIED_CLOSURES:
@@ -719,8 +734,10 @@ def fetch_reference_calendar(trade_day, *, audit=None):
     errors = []
     uncertain = {}
     for code in ("2330", "0050"):
+        reference_gaps = set()
         try:
-            bars = fetch_yahoo({"code": code, "market": "上市"})
+            bars = fetch_yahoo({"code": code, "market": "上市"},
+                               reference_gaps=reference_gaps)
             for row in bars:
                 if (not valid_bar(row, allow_missing_volume=True)
                         or row[0] > trade_day):
@@ -738,6 +755,12 @@ def fetch_reference_calendar(trade_day, *, audit=None):
             sources.append(code)
         except Exception as exc:
             errors.append(f"交易日曆 {code} 取得失敗：{exc}")
+        finally:
+            # Even a source with too few usable bars may have timestamp-only
+            # evidence. Never turn it into a candle or a verified session.
+            for day in reference_gaps:
+                if day <= trade_day:
+                    uncertain.setdefault(day, {})[code] = "missing_ohlc"
     verified = sorted(dates)
     unresolved = sorted(set(uncertain) - dates - VERIFIED_CLOSURES)
     # Retain earlier verified dates for audit and official-action queries. No
@@ -761,7 +784,7 @@ def fetch_reference_calendar(trade_day, *, audit=None):
                       "unresolved_dates": unresolved,
                       "volume_date_evidence": details})
     if blocked:
-        raise RuntimeError("交易日曆成交量缺漏或零量缺乏開休市證據，無法驗證交易日："
+        raise RuntimeError("交易日曆行情不完整（OHLC 缺漏、成交量缺漏或零量）且缺乏開休市證據，無法驗證交易日："
                            + "、".join(unresolved)
                            + f"；最近完整 {len(safe)} 日，固定日線區間需 {DAILY_CALENDAR_LOOKBACK} 日")
     if not sources or len(dates) < MIN_BARS:
