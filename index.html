@@ -333,11 +333,20 @@
         <select id="fibTicker"></select>
         <input id="fibCodeInput" class="stock-code-input" inputmode="numeric" maxlength="6" placeholder="輸入股票代號">
         <button id="fibLoadCodeBtn" class="btn">查詢</button>
-        <select id="fibWave" class="fib-wave-select"></select>
+        <select id="fibWave" class="fib-wave-select" aria-label="費波波段"></select>
+        <select id="fibMode" aria-label="費波計算方式">
+          <option value="projection">投影 A＝0、B＝1</option>
+          <option value="retracement">回撤 B＝0、A＝1</option>
+        </select>
         <button id="fibPrevBtn" class="btn">◀ 上一組</button>
         <button id="fibNextBtn" class="btn">下一組 ▶</button>
-        <button id="fibSet0Btn" class="btn">◎ 調整 0</button>
-        <button id="fibSet1Btn" class="btn">◎ 調整 1</button>
+        <button id="fibSet0Btn" class="btn">◎ 調整 A</button>
+        <button id="fibSet1Btn" class="btn">◎ 調整 B</button>
+        <select id="fibSnap" aria-label="手動錨點吸附價">
+          <option value="auto">依波向吸附</option>
+          <option value="high">取最高價</option>
+          <option value="low">取最低價</option>
+        </select>
         <button id="fibAutoBtn" class="btn">↺ 自動錨點</button>
         <button id="fibPanBtn" class="btn">✋ 拖曳</button>
         <button id="fibZoomInBtn" class="btn">＋ 放大</button>
@@ -2328,11 +2337,7 @@ async function loadCustomTicker(codeRaw,target){
   }else if(target==="fib"){
     $("fibTicker").value=code;
     $("fibCodeInput").value="";
-    fibBars=info.bars||[];
-    fibCandidates=buildFibCandidates(fibBars);
-    populateFibWaves(fibManualByTicker[code]?"manual":"0");
-    stopFibAnchorEdit();
-    renderFib();
+    showFibTicker(code);
   }else{
     $("patternTicker").value=code;
     $("patternCodeInput").value="";
@@ -4277,8 +4282,12 @@ let fibBars=[];
 let fibCandidates=[];
 let fibPinchState=null;
 let fibAnchorEdit=null;
+let fibDraft=null;
 let fibManualByTicker={};
-try{fibManualByTicker=JSON.parse(localStorage.getItem("pstockFibManualAnchors")||"{}")||{};}catch(e){fibManualByTicker={};}
+try{
+  const saved=JSON.parse(localStorage.getItem("pstockFibManualAnchors")||"{}");
+  if(saved && typeof saved==="object" && !Array.isArray(saved)) fibManualByTicker=saved;
+}catch(e){ /* Storage may be disabled. Drawing still works in memory. */ }
 function saveFibManual(){
   try{localStorage.setItem("pstockFibManualAnchors",JSON.stringify(fibManualByTicker));}catch(e){}
 }
@@ -4289,6 +4298,7 @@ const FIB_RATIOS=[
   {r:0.382,label:"0.382",color:"#ef4444"},
   {r:0.5,label:"0.5",color:"#64748b"},
   {r:0.618,label:"0.618",color:"#ef4444"},
+  {r:0.786,label:"0.786",color:"#ef4444"},
   {r:0.886,label:"0.886",color:"#ca8a04"},
   {r:1,label:"1",color:"#64748b"},
   {r:1.13,label:"1.13",color:"#64748b"},
@@ -4349,23 +4359,17 @@ function evaluateFibLifecycle(cand,bars,seq,atr){
   const status=currentRatio>1?"extension":"retracement";
   return {status,reason:"active",currentRatio,extremeRatio};
 }
+function fibSwingSequence(bars,atr){
+  const major=buildSwings(bars,atr,2.5).filter(p=>!p.forming);
+  const minor=buildSwings(bars,atr,1.5).filter(p=>!p.forming);
+  // Keep the minor pivot's actual candle. A nearby major may be on the
+  // other side of an intervening turn, so it cannot donate its date/price.
+  return minor.map(p=>({...p,strength:major.some(q=>q.type===p.type && q.i===p.i)?"major":"minor"}));
+}
 function buildFibCandidates(bars){
   if(!bars?.length) return [];
   const atr=calcATR(bars,14);
-  const major=buildSwings(bars,atr,2.5).filter(p=>!p.forming).map(p=>({...p,strength:"major"}));
-  const minor=buildSwings(bars,atr,1.5).filter(p=>!p.forming).map(p=>({...p,strength:"minor"}));
-
-  // Detailed alternating structure. Major turns upgrade nearby Minor pivots.
-  const seq=[];
-  for(const p of minor){
-    const m=major.find(q=>q.type===p.type&&Math.abs(q.i-p.i)<=2);
-    const next=m?{...p,i:m.i,y:m.y,date:m.date,strength:"major"}:p;
-    const prev=seq[seq.length-1];
-    if(prev&&prev.type===next.type){
-      const replace=next.type==="H"?next.y>prev.y:next.y<prev.y;
-      if(replace) seq[seq.length-1]=next;
-    }else seq.push(next);
-  }
+  const seq=fibSwingSequence(bars,atr);
 
   const tolerance=p=>Math.max(atrAt(atr,p.i,bars)*0.65,p.y*0.012);
   const raw=[];
@@ -4378,7 +4382,8 @@ function buildFibCandidates(bars){
       const end=seq[eIdx];
       if(direction==="up"&&end.type!=="H") continue;
       if(direction==="down"&&end.type!=="L") continue;
-
+      if(direction==="down"&&end.type!=="L") continue;
+      if(direction==="up"?end.y<=start.y:end.y>=start.y) continue;
       const structure=seq.slice(sIdx,eIdx+1);
       const pushCount=Math.floor(structure.length/2);
       if(pushCount<2) continue;
@@ -4411,7 +4416,7 @@ function buildFibCandidates(bars){
 
       // 1 must be completed by a real opposite swing.
       const confirm=seq[eIdx+1];
-      if(!confirm||confirm.type===end.type) continue;
+      if(!confirm||confirm.i<=end.i||confirm.type===end.type) continue;
       const retrace=Math.abs(confirm.y-end.y);
       const retraceATR=retrace/Math.max(atrAt(atr,confirm.i,bars),0.01);
       const retracePct=retrace/Math.max(Math.abs(end.y),0.01);
@@ -4457,52 +4462,56 @@ function buildFibCandidates(bars){
   }
   return chosen.map((x,i)=>({...x,index:i}));
 }
-function manualFibCandidate(code){
-  const m=fibManualByTicker[code];
-  if(!m||!fibBars.length) return null;
-  const i0=Math.max(0,Math.min(fibBars.length-1,Number(m.i0)));
-  const i1=Math.max(0,Math.min(fibBars.length-1,Number(m.i1)));
-  if(!Number.isFinite(i0)||!Number.isFinite(i1)||i0===i1) return null;
-  const p0={i:i0,date:fibBars[i0].date,y:Number(m.y0),type:Number(m.y1)>Number(m.y0)?"L":"H",strength:"manual"};
-  const p1={i:i1,date:fibBars[i1].date,y:Number(m.y1),type:Number(m.y1)>Number(m.y0)?"H":"L",strength:"manual"};
+// A and B preserve drawing order. Dates (not rolling array positions) identify
+// saved candles. For an old index-only drawing, require unambiguous extremes.
+function resolveFibDrawing(m,bars){
+  if(!m || !bars.length) return null;
+  const y0=Number(m.y0),y1=Number(m.y1);
+  if(![y0,y1].every(y=>Number.isFinite(y)&&y>0) || y0===y1) return null;
+  const legacy=m.date0===undefined && m.date1===undefined;
+  if(!legacy && (!m.date0 || !m.date1)) return null;
+  function locate(date,price){
+    const matches=[];
+    bars.forEach((bar,i)=>{
+      if(date!==undefined && bar.date!==date) return;
+      if(Number(bar.low)===price || Number(bar.high)===price) matches.push(i);
+    });
+    return matches.length===1?matches[0]:-1;
+  }
+  const i0=locate(m.date0,y0),i1=locate(m.date1,y1);
+  if(i0<0||i1<0||i0===i1) return null;
+  // Never join two unrelated occurrences of old prices after history rolls.
+  if(legacy && (!Number.isInteger(m.i0)||!Number.isInteger(m.i1)||i0-m.i0!==i1-m.i1)) return null;
+  const up=y1>y0;
   return {
-    p1:p0,p2:p1,start:p0.y,end:p1.y,
-    direction:p1.y>p0.y?"up":"down",
-    span:Math.abs(i1-i0),waveCount:m.waveCount||0,
-    manual:true,score:999999,status:"manual"
+    p1:{i:i0,date:bars[i0].date,y:y0,type:up?"L":"H",strength:"manual"},
+    p2:{i:i1,date:bars[i1].date,y:y1,type:up?"H":"L",strength:"manual"},
+    start:y0,end:y1,direction:up?"up":"down",span:Math.abs(i1-i0),
+    manual:true,status:"manual"
   };
 }
-function selectedFibCandidate(){
-  const code=$("fibTicker")?.value;
-  if($("fibWave")?.value==="manual") return manualFibCandidate(code);
-  const idx=Math.max(0,Math.min(fibCandidates.length-1,Number($("fibWave")?.value)||0));
-  return fibCandidates[idx]||null;
+function manualFibCandidate(code){
+  return resolveFibDrawing(fibManualByTicker[code],fibBars);
 }
-function ensureManualFib(){
-  const code=$("fibTicker").value;
-  let m=fibManualByTicker[code];
-  if(m) return m;
-  const base=selectedFibCandidate();
-  if(!base) return null;
-  m={i0:base.p1.i,i1:base.p2.i,y0:base.start,y1:base.end,waveCount:base.waveCount||0};
-  fibManualByTicker[code]=m;
-  saveFibManual();
-  populateFibWaves("manual");
-  return m;
+function selectedFibCandidate(){
+  const wave=$("fibWave").value;
+  if(wave==="manual") return manualFibCandidate($("fibTicker").value);
+  return fibCandidates[Number(wave)]||null;
 }
 function setFibAnchorEdit(which){
-  const m=ensureManualFib();
-  if(!m) return;
+  if(!fibBars.length) return;
   fibAnchorEdit=which;
   $("fibSet0Btn").classList.toggle("active",which===0);
   $("fibSet1Btn").classList.toggle("active",which===1);
-  $("fibStatus").textContent="調整錨點 "+which+"：請直接點選 K 棒，系統會吸附到該根的"+(which===0?"起點極值":"終點極值")+"。";
-  Plotly.relayout("fibChart",{dragmode:false});
+  const first=fibDraft?("已選 "+(fibDraft.which===0?"A ":"B ")+fibDraft.date+" "+fibDraft.y.toFixed(2)+"｜"):"";
+  $("fibStatus").textContent=first+"請點選 K 棒設定 "+(which===0?"起點 A":"終點 B")+"，可選擇吸附最高價或最低價。";
+  if(fibInitialized) Plotly.relayout("fibChart",{dragmode:false});
 }
 function stopFibAnchorEdit(){
   fibAnchorEdit=null;
-  $("fibSet0Btn")?.classList.remove("active");
-  $("fibSet1Btn")?.classList.remove("active");
+  fibDraft=null;
+  $("fibSet0Btn").classList.remove("active");
+  $("fibSet1Btn").classList.remove("active");
   if(fibInitialized) Plotly.relayout("fibChart",{dragmode:"pan"});
 }
 function resetFibManual(){
@@ -4515,59 +4524,92 @@ function resetFibManual(){
 }
 function applyFibAnchorFromDate(date){
   if(fibAnchorEdit===null||!fibBars.length) return;
-  const ds=date instanceof Date?date.toISOString().slice(0,10):String(date).slice(0,10);
-  const target=dateMs(ds+"T00:00:00");
-  let idx=0,best=Infinity;
-  fibBars.forEach((b,i)=>{
-    const t=dateMs(b.date+"T00:00:00"),d=Math.abs(t-target);
-    if(d<best){best=d;idx=i;}
-  });
-  const code=$("fibTicker").value;
-  const m=ensureManualFib();
-  if(!m) return;
-  const direction=Number(m.y1)>Number(m.y0)?"up":"down";
-  if(fibAnchorEdit===0){
-    m.i0=idx;
-    m.y0=direction==="up"?Number(fibBars[idx].low):Number(fibBars[idx].high);
-  }else{
-    m.i1=idx;
-    m.y1=direction==="up"?Number(fibBars[idx].high):Number(fibBars[idx].low);
+  const day=date instanceof Date?date.toISOString().slice(0,10):String(date).slice(0,10);
+  const bar=fibBars.find(b=>b.date===day);
+  if(!bar) return;
+  const code=$("fibTicker").value, which=fibAnchorEdit;
+  // Start with the displayed wave, even when an older manual drawing exists.
+  const base=selectedFibCandidate();
+  const anchors=base?[base.p1,base.p2]:[null,null];
+  if(fibDraft) anchors[fibDraft.which]=fibDraft;
+  const snap=$("fibSnap").value;
+  const up=base?base.direction==="up":fibDraft?fibDraft.up:true;
+  const field=snap==="auto"?((which===0)===up?"low":"high"):snap;
+  const price=Number(bar[field]);
+  if(!Number.isFinite(price)||price<=0) return;
+  const pick={which,date:day,y:price,up:(which===0)===(field==="low")};
+  anchors[which]=pick;
+  if(!anchors[1-which]){
+    fibDraft=pick;
+    $("fibSnap").value="auto";
+    setFibAnchorEdit(1-which);
+    return;
   }
-  // If the user crosses the two endpoints, infer the new direction from prices.
-  fibManualByTicker[code]=m;
+  const [a,b]=anchors;
+  if(a.date===b.date||a.y===b.y){
+    $("fibStatus").textContent="A、B 需要不同日期與價格。請重新點選，原圖已保留。";
+    return;
+  }
+  fibManualByTicker[code]={date0:a.date,date1:b.date,y0:a.y,y1:b.y};
   saveFibManual();
   stopFibAnchorEdit();
   populateFibWaves("manual");
   renderFib();
 }
-function fibValue(cand,ratio){
-  return cand.start+(cand.end-cand.start)*ratio;
+function fibMode(){
+  return $("fibMode").value;
+}
+function fibValue(cand,ratio,mode=fibMode()){
+  const span=cand.end-cand.start;
+  // Only the 0..1 scale reverses. Extensions always continue beyond B.
+  return mode==="retracement" && ratio<=1
+    ? cand.end-span*ratio : cand.start+span*ratio;
 }
 function fibCurrentRatio(cand,price){
   const d=cand.end-cand.start;
   if(!Number.isFinite(d)||Math.abs(d)<1e-9) return null;
   return (price-cand.start)/d;
 }
+function fibZoneText(cand,price,mode=fibMode()){
+  const t=fibCurrentRatio(cand,price);
+  if(!Number.isFinite(t)) return "—";
+  if(t<0) return "已越過起點 A";
+  if(t===0 || t===1) return t===0?"起點 A":"終點 B";
+  const depth=mode==="retracement" && t<1;
+  const value=depth?1-t:t;
+  const format=r=>depth?Number((100*r).toFixed(1))+"%":String(r);
+  const ratios=FIB_RATIOS.map(x=>x.r);
+  const label=t>1?"延伸 ":depth?"回撤 ":"投影 ";
+  const exact=ratios.find(r=>Math.abs(value-r)<1e-9);
+  if(exact!==undefined) return label+format(exact);
+  const hi=ratios.findIndex(r=>r>value);
+  if(hi<0) return label+"> "+format(ratios.at(-1));
+  return label+format(ratios[hi-1])+" ～ "+format(ratios[hi]);
+}
+// Plotly supplies both date-only and local wall-clock strings. Interpret
+// both in the same frame as the daily bars, including the first visible bar.
+function fibTime(value){
+  if(typeof value==="string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return dateMs(value+"T00:00:00");
+  return dateMs(value);
+}
 function fibCurrentRange(){
-  const chart=$("fibChart");
-  const r=chart?.layout?.xaxis?.range;
-  if(Array.isArray(r)&&r.length===2) return [new Date(r[0]).getTime(),new Date(r[1]).getTime()];
-  if(fibBars.length) return [
-    new Date(fibBars[0].date+"T00:00:00").getTime(),
-    new Date(fibBars[fibBars.length-1].date+"T00:00:00").getTime()
-  ];
-  return null;
+  const r=$("fibChart")?.layout?.xaxis?.range;
+  if(Array.isArray(r)&&r.length===2) return r.map(fibTime);
+  return fibBars.length?[fibTime(fibBars[0].date),fibTime(fibBars.at(-1).date)]:null;
+}
+function fibFirstIndex(cand){
+  return Math.min(cand.p1.i,cand.p2.i);
 }
 function initialFibRange(cand){
-  if(!fibBars.length||!cand) return null;
-  const start=Math.max(0,cand.p1.i-10);
-  return [fibBars[start].date,fibBars[fibBars.length-1].date];
+  if(!fibBars.length) return null;
+  const start=Math.max(0,cand?fibFirstIndex(cand)-10:fibBars.length-90);
+  return [fibBars[start].date,fibBars.at(-1).date];
 }
 function visibleFibBars(){
   const r=fibCurrentRange();
   if(!r) return fibBars;
   return fibBars.filter(b=>{
-    const t=dateMs(b.date+"T00:00:00");
+    const t=fibTime(b.date);
     return t!==null&&t>=r[0]&&t<=r[1];
   });
 }
@@ -4591,11 +4633,11 @@ function updateFibDateTicks(){
 async function autoscaleFibY(){
   if(fibAutoScaling) return;
   const bars=visibleFibBars();
-  const cand=fibCandidates[Number($("fibWave").value)||0];
-  if(!bars.length||!cand) return;
+  const cand=selectedFibCandidate();
+  if(!bars.length||!fibInitialized) return;
   let lo=Math.min(...bars.map(b=>Number(b.low)));
   let hi=Math.max(...bars.map(b=>Number(b.high)));
-  const levels=FIB_RATIOS.map(x=>fibValue(cand,x.r)).filter(v=>Number.isFinite(v)&&v>0);
+  const levels=cand?FIB_RATIOS.map(x=>fibValue(cand,x.r)).filter(v=>Number.isFinite(v)&&v>0):[];
   if(levels.length){
     lo=Math.min(lo,...levels);
     hi=Math.max(hi,...levels);
@@ -4624,8 +4666,7 @@ async function zoomFib(factor){
   updateFibDateTicks(); scheduleFibAutoscale();
 }
 async function resetFibZoom(){
-  const cand=fibCandidates[Number($("fibWave").value)||0];
-  const r=initialFibRange(cand);
+  const r=initialFibRange(selectedFibCandidate());
   if(!r) return;
   await Plotly.relayout("fibChart",{"xaxis.range":r});
   updateFibDateTicks(); scheduleFibAutoscale();
@@ -4662,29 +4703,50 @@ function populateFibWaves(prefer){
   const code=$("fibTicker")?.value;
   const manual=manualFibCandidate(code);
   let html=manual?'<option value="manual">手動錨點 '+md(manual.p1.date)+' '+manual.start.toFixed(2)+' → '+md(manual.p2.date)+' '+manual.end.toFixed(2)+'</option>':"";
+  if(!manual&&!fibCandidates.length) html='<option value="">未選波段</option>';
   html+=fibCandidates.map((c,i)=>'<option value="'+i+'">'+fibWaveLabel(c,i)+'</option>').join("");
   $("fibWave").innerHTML=html;
   if(prefer==="manual"&&manual) $("fibWave").value="manual";
   else if(prefer!==undefined&&[...$("fibWave").options].some(o=>o.value===String(prefer))) $("fibWave").value=String(prefer);
-  else $("fibWave").value=manual?"manual":"0";
+  else $("fibWave").value=manual?"manual":fibCandidates.length?"0":"";
+}
+function showFibTicker(code){
+  stopFibAnchorEdit();
+  $("fibSnap").value="auto";
+  const rows=historyPayload?.tickers?.[code]?.bars||[];
+  fibBars=rows.filter(b=>b && /^\d{4}-\d{2}-\d{2}$/.test(b.date)
+    && [b.low,b.high,b.open,b.close].every(n=>Number.isFinite(Number(n))&&n>0)
+    && b.low<=Math.min(b.open,b.close) && b.high>=Math.max(b.open,b.close));
+  fibCandidates=buildFibCandidates(fibBars);
+  const old=fibManualByTicker[code];
+  if(old && !old.date0 && !old.date1){
+    const cand=manualFibCandidate(code);
+    if(cand){
+      fibManualByTicker[code]={date0:cand.p1.date,date1:cand.p2.date,y0:cand.start,y1:cand.end};
+      saveFibManual();
+    }
+  }
+  populateFibWaves(manualFibCandidate(code)?"manual":"0");
+  renderFib();
 }
 function renderFib(){
   if(!historyPayload) return;
   const code=$("fibTicker").value;
   const info=historyPayload.tickers?.[code];
-  if(!info?.bars?.length){
-    $("fibStatus").textContent=code+" 尚無歷史資料。";
+  if(!fibBars.length||!info){
+    const chart=$("fibChart");
+    clearTimeout(chart._pstockFibAutoscaleTimer);
+    if(fibInitialized) Plotly.purge(chart);
+    fibInitialized=false;
+    fibListenerBound=false;
+    $("fibStatus").textContent=code+" 尚無有效歷史資料。";
     return;
   }
-  fibBars=info.bars;
-  if(!fibCandidates.length) fibCandidates=buildFibCandidates(fibBars);
   const waveValue=$("fibWave").value;
-  const idx=waveValue==="manual"?-1:Math.max(0,Math.min(fibCandidates.length-1,Number(waveValue)||0));
   const cand=selectedFibCandidate();
-  if(!cand){
-    $("fibStatus").textContent=info.name+" "+code+"｜找不到足夠明確的波段高低點";
-    return;
-  }
+  const retrace=fibMode()==="retracement";
+  const modeLabel=retrace?"回撤 B＝0、A＝1":"投影 A＝0、B＝1";
+  const stale=fibManualByTicker[code]&&!manualFibCandidate(code)?"舊錨點無法核對，請重新選點。":"";
 
   const x=fibBars.map(b=>b.date);
   const maNs=[5,10,20,60,120,240];
@@ -4711,29 +4773,31 @@ function renderFib(){
       y:maAll[n],visible:"legendonly",connectgaps:false,yaxis:"y",
       line:{width:n===10?2.2:1.25},
       hovertemplate:"%{x|%-m/%-d}<br>MA"+n+" %{y:.2f}<extra></extra>"
-    })),
-    {
-      type:"scatter",mode:"markers+text",name:"費波錨點",
-      x:[cand.p1.date,cand.p2.date],y:[cand.start,cand.end],yaxis:"y",
-      marker:{size:11,symbol:"circle-open",line:{width:2}},
-      text:["0","1"],textposition:["bottom center","top center"],
-      hovertemplate:"%{x|%-m/%-d}<br>%{y:.2f}<extra>錨點</extra>"
-    }
+    }))
   ];
+  if(cand) traces.push({
+    type:"scatter",mode:"markers+text",name:"費波錨點",
+    x:[cand.p1.date,cand.p2.date],y:[cand.start,cand.end],yaxis:"y",
+    marker:{size:11,symbol:"circle-open",line:{width:2}},
+    text:retrace?["A (1)","B (0)"]:["A (0)","B (1)"],
+    textposition:cand.direction==="up"?["bottom center","top center"]:["top center","bottom center"],
+    hovertemplate:"%{x|%-m/%-d}<br>%{y:.2f}<extra>錨點</extra>"
+  });
 
   const shapes=[];
   const annotations=[];
-  const yLevels=FIB_RATIOS.map(level=>({...level,y:fibValue(cand,level.r)})).filter(x=>x.y>0);
+  const xStart=cand?fibBars[fibFirstIndex(cand)].date:null;
+  const yLevels=cand?FIB_RATIOS.map(level=>({...level,y:fibValue(cand,level.r)})).filter(x=>x.y>0):[];
   for(const level of yLevels){
     shapes.push({
       type:"line",xref:"x",yref:"y",
-      x0:cand.p1.date,x1:fibBars[fibBars.length-1].date,y0:level.y,y1:level.y,
+      x0:xStart,x1:fibBars.at(-1).date,y0:level.y,y1:level.y,
       line:{color:level.color,width:(level.r===0||level.r===1||level.r===2)?1.8:1.15,dash:(level.r===0||level.r===1)?"solid":"dot"},
       layer:"above"
     });
     annotations.push({
       x:0.995,y:level.y,xref:"paper",yref:"y",
-      text:level.label+"  "+level.y.toFixed(2),
+      text:(level.r>1?"延伸 "+level.label:retrace?Number((100*level.r).toFixed(1))+"%":level.label)+"  "+level.y.toFixed(2),
       showarrow:false,xanchor:"right",yanchor:"bottom",
       font:{size:isMobile?10:11,color:level.color},
       bgcolor:"rgba(255,255,255,.82)",borderpad:2
@@ -4741,10 +4805,11 @@ function renderFib(){
   }
   // Key retracement zones from the teaching examples.
   const zone=(r1,r2,fill)=>{
+    if(!cand) return;
     const y1=fibValue(cand,r1),y2=fibValue(cand,r2);
     if(y1<=0||y2<=0) return;
     shapes.unshift({
-      type:"rect",xref:"x",yref:"y",x0:cand.p1.date,x1:fibBars[fibBars.length-1].date,
+      type:"rect",xref:"x",yref:"y",x0:xStart,x1:fibBars.at(-1).date,
       y0:Math.min(y1,y2),y1:Math.max(y1,y2),
       fillcolor:fill,line:{width:0},layer:"below"
     });
@@ -4769,7 +4834,7 @@ function renderFib(){
       domain:[0,0.20],side:"right",showgrid:true,gridcolor:"#f3f4f6",fixedrange:false,
       automargin:!isMobile,ticklabelposition:isMobile?"inside":"outside",ticks:"",ticklen:0
     },
-    shapes,annotations,uirevision:code+"-"+waveValue
+    shapes,annotations,uirevision:[code,waveValue,cand?.p1.date,cand?.p2.date].join("-")
   };
   const config={
     responsive:true,displaylogo:false,displayModeBar:!isMobile,scrollZoom:true,editable:false,
@@ -4791,32 +4856,26 @@ function renderFib(){
       chart.on("plotly_click",ev=>{
         if(fibAnchorEdit===null) return;
         const pt=ev?.points?.[0];
-        if(pt?.x!==undefined) applyFibAnchorFromDate(pt.x);
+        const day=pt?.data?.x?.[pt.pointNumber] ?? pt?.x;
+        if(day!==undefined) applyFibAnchorFromDate(day);
       });
       fibListenerBound=true;
     }
     bindFibPinch();
-    setTimeout(()=>{Plotly.Plots.resize(chart);updateFibDateTicks();scheduleFibAutoscale();},50);
+    setTimeout(()=>{
+      if(!fibInitialized||!chart.layout) return;
+      Plotly.Plots.resize(chart);updateFibDateTicks();scheduleFibAutoscale();
+    },50);
   });
 
-  const current=Number(fibBars[fibBars.length-1].close);
-  const ratio=fibCurrentRatio(cand,current);
-  let zoneText="--";
-  if(Number.isFinite(ratio)){
-    const ordered=FIB_RATIOS.map(x=>x.r).sort((a,b)=>a-b);
-    let lo=ordered[0],hi=ordered[ordered.length-1];
-    for(let i=0;i<ordered.length-1;i++){
-      if(ratio>=ordered[i]&&ratio<=ordered[i+1]){lo=ordered[i];hi=ordered[i+1];break;}
-    }
-    if(ratio<ordered[0]) zoneText="< "+ordered[0];
-    else if(ratio>ordered[ordered.length-1]) zoneText="> "+ordered[ordered.length-1];
-    else zoneText=lo+" ～ "+hi;
-  }
-  $("fibStatus").textContent=
-    info.name+" "+code+"｜"+(cand.manual?"手動錨點｜":"")+(cand.direction==="up"?"上升主趨勢":"下降主趨勢")+" "+
-    md(cand.p1.date)+" "+cand.start.toFixed(2)+" → "+md(cand.p2.date)+" "+cand.end.toFixed(2)+
-    (cand.manual?"":"｜0→1 內含 "+cand.waveCount+" 段推進｜目前狀態 "+(cand.status==="extension"?"延伸中":"有效回撤中"))+
-    "｜現價 "+current.toFixed(2)+"｜所在費波區間 "+zoneText;
+  const current=Number(fibBars.at(-1).close);
+  const prefix=info.name+" "+code+"｜"+stale;
+  $("fibStatus").textContent=!cand
+    ? prefix+"暫無自動波段，可按「調整 A」及「調整 B」手動選點。"
+    : prefix+(cand.manual?"手動錨點｜":"")+modeLabel+"｜"+(cand.direction==="up"?"上升波段":"下降波段")+"｜"+
+      "A "+cand.p1.date+" "+cand.start.toFixed(2)+" → B "+cand.p2.date+" "+cand.end.toFixed(2)+
+      (cand.manual?"":"｜"+cand.waveCount+" 段推進") +
+      "｜現價 "+current.toFixed(2)+"｜"+fibZoneText(cand,current);
 }
 function switchFibWave(delta){
   if(!fibCandidates.length) return;
@@ -4858,15 +4917,8 @@ async function initFibTab(){
     if(!$("fibTicker").options.length){
       $("fibTicker").innerHTML=holdings.map(h=>'<option value="'+h.code+'">'+h.code+" "+h.name+"</option>").join("");
       $("fibTicker").value="4919";
-      $("fibTicker").onchange=()=>{
-        const code=$("fibTicker").value;
-        const info=historyPayload?.tickers?.[code];
-        fibBars=info?.bars||[];
-        fibCandidates=buildFibCandidates(fibBars);
-        populateFibWaves(fibManualByTicker[code]?"manual":"0");
-        stopFibAnchorEdit();
-        renderFib();
-      };
+      $("fibTicker").onchange=()=>showFibTicker($("fibTicker").value);
+      $("fibMode").onchange=()=>{stopFibAnchorEdit();renderFib();};
       $("fibLoadCodeBtn").onclick=async()=>{
         try{await loadCustomTicker($("fibCodeInput").value,"fib");}
         catch(e){$("fibStatus").textContent="查詢失敗："+e.message;}
@@ -4880,7 +4932,7 @@ async function initFibTab(){
       $("fibSet0Btn").onclick=()=>setFibAnchorEdit(0);
       $("fibSet1Btn").onclick=()=>setFibAnchorEdit(1);
       $("fibAutoBtn").onclick=()=>resetFibManual();
-      $("fibPanBtn").onclick=()=>{stopFibAnchorEdit();Plotly.relayout("fibChart",{dragmode:"pan"});};
+      $("fibPanBtn").onclick=()=>{stopFibAnchorEdit();renderFib();};
       $("fibZoomInBtn").onclick=()=>zoomFib(0.72);
       $("fibZoomOutBtn").onclick=()=>zoomFib(1.38);
       $("fibResetBtn").onclick=()=>resetFibZoom();
@@ -4888,11 +4940,7 @@ async function initFibTab(){
     }
     $("fibStatus").textContent="歷史資料讀取中…";
     await loadHistory();
-    const info=historyPayload?.tickers?.[$("fibTicker").value];
-    fibBars=info?.bars||[];
-    fibCandidates=buildFibCandidates(fibBars);
-    populateFibWaves(fibManualByTicker[$("fibTicker").value]?"manual":"0");
-    renderFib();
+    showFibTicker($("fibTicker").value);
   }catch(e){
     $("fibStatus").textContent="費波資料讀取失敗："+e.message;
   }
