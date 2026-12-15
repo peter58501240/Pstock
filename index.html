@@ -4914,10 +4914,14 @@ document.addEventListener("fullscreenchange",()=>{
 });
 async function initFibTab(){
   try{
-    if(!$("fibTicker").options.length){
-      $("fibTicker").innerHTML=holdings.map(h=>'<option value="'+h.code+'">'+h.code+" "+h.name+"</option>").join("");
-      $("fibTicker").value="4919";
-      $("fibTicker").onchange=()=>showFibTicker($("fibTicker").value);
+    const ticker=$("fibTicker");
+    // A search on another tab can add options before the first visit here.
+    if(!ticker.dataset.fibBound){
+      const initial=ticker.value;
+      holdings.forEach(h=>ensureTickerOption("fibTicker",String(h.code),h.name));
+      if(initial) ticker.value=initial;
+      else if([...ticker.options].some(o=>o.value==="4919")) ticker.value="4919";
+      ticker.onchange=()=>showFibTicker(ticker.value);
       $("fibMode").onchange=()=>{stopFibAnchorEdit();renderFib();};
       $("fibLoadCodeBtn").onclick=async()=>{
         try{await loadCustomTicker($("fibCodeInput").value,"fib");}
@@ -4937,10 +4941,11 @@ async function initFibTab(){
       $("fibZoomOutBtn").onclick=()=>zoomFib(1.38);
       $("fibResetBtn").onclick=()=>resetFibZoom();
       $("fibFullscreenBtn").onclick=()=>toggleFibFullscreen();
+      ticker.dataset.fibBound="1";
     }
     $("fibStatus").textContent="歷史資料讀取中…";
     await loadHistory();
-    showFibTicker($("fibTicker").value);
+    showFibTicker(ticker.value);
   }catch(e){
     $("fibStatus").textContent="費波資料讀取失敗："+e.message;
   }

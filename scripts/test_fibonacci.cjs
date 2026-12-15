@@ -10,18 +10,20 @@ function part(from,to){
   return html.slice(i,j);
 }
 // Run the shipped selectors, chart and price functions with no network or portfolio.
-const boot=new Function("$","Plotly","localStorage","window","document","setTimeout","historyPayload",
+const boot=new Function("$","Plotly","localStorage","window","document","setTimeout","historyPayload","holdings","loadHistory",
+  part("function ensureTickerOption(","async function loadCustomTicker(")+
   part("function dateMs(","function initialTrendRange(")+
   part("function calcMA(","// Ray-style automatic")+
   part("let fibInitialized=","function renderRealized(")+
-  `return {fibValue, fibCurrentRatio, fibZoneText, ratios:FIB_RATIOS,resolveFibDrawing,
+  `return {initFibTab,fibValue, fibCurrentRatio, fibZoneText, ratios:FIB_RATIOS,resolveFibDrawing,
     sequence:b=>fibSwingSequence(b,calcATR(b,14)), buildFibCandidates,
     setFibAnchorEdit, applyFibAnchorFromDate, showFibTicker, renderFib, resetFibZoom, autoscaleFibY,
     selectedFibCandidate, stopFibAnchorEdit, visibleFibBars,
     setWaves:rows=>{fibCandidates=rows;populateFibWaves("0")}};`);
 function setup(tickers={},saved={}){
   const el={},storage={value:JSON.stringify(saved),getItem(){return this.value},setItem(k,v){this.value=v}};
-  const $=id=>el[id]??=( {value:"",classList:{toggle(){},remove(){}},dataset:{},on(){},addEventListener(){},
+  const $=id=>el[id]??=( {value:"",innerHTML:"",classList:{toggle(){},remove(){}},dataset:{},on(){},addEventListener(){},
+    appendChild(opt){if(!this.options.length)this.value=opt.value;this.innerHTML+='<option value="'+opt.value+'"></option>';},
     get options(){return [...this.innerHTML.matchAll(/value="([^"]*)"/g)].map(m=>({value:m[1]}))}} );
   $("fibMode").value="projection";
   $("fibSnap").value="auto";
@@ -29,7 +31,8 @@ function setup(tickers={},saved={}){
   const chart=$("fibChart");
   const Plotly={newPlot:plot,react:plot,purge(c){delete c.layout;delete c.traces;},
     relayout(c,changes){Object.assign(chart,changes);}};
-  const f=boot($,Plotly,storage,{innerWidth:400},{addEventListener(){}},()=>{},{tickers});
+  const f=boot($,Plotly,storage,{innerWidth:400},{addEventListener(){},createElement(){return {}}},()=>{},{tickers},
+    [{code:"4919",name:"Default"}],async()=>{});
   function show(code){$("fibTicker").value=code;f.showFibTicker(code);}
   function pick(which,date){f.setFibAnchorEdit(which);f.applyFibAnchorFromDate(date);}
   return {f,$,chart,show,pick,saved:()=>JSON.parse(storage.value)};
@@ -165,4 +168,28 @@ test("a manual first high suggests the matching low and stale ambiguous drawings
   assert.equal(f.selectedFibCandidate().direction,"down");
   assert.deepEqual(saved().X,{date0:bars[1].date,date1:bars[7].date,y0:155,y1:153});
   assert.equal(f.resolveFibDrawing({i0:86,i1:22,y0:131,y1:177},candles()),null);
+});
+
+test("preloaded ticker still binds the chart controls once and keeps the selected stock",async()=>{
+  const bars=candles();
+  const {f,$,chart}=setup({X:{bars,name:"X"}},{X:{date0:bars[86].date,date1:bars[12].date,y0:131,y1:177}});
+  const ticker=$("fibTicker");
+  ticker.appendChild({value:"X"});
+  let keydowns=0;
+  $("fibCodeInput").addEventListener=type=>{if(type==="keydown") keydowns++;};
+  await f.initFibTab();
+  assert.equal(typeof $("fibMode").onchange,"function");
+  assert.equal(typeof $("fibSet0Btn").onclick,"function");
+  assert.equal(typeof $("fibLoadCodeBtn").onclick,"function");
+  assert.equal(ticker.value,"X");
+  $("fibMode").value="retracement";
+  $("fibMode").onchange();
+  assert.ok(chart.layout.annotations.some(x=>x.text==="38.2%  159.43"));
+  await f.initFibTab();
+  assert.deepEqual(ticker.options.map(o=>o.value),["X","4919"]);
+  assert.equal(keydowns,1);
+  const first=setup({"4919":{name:"Default",bars}});
+  await first.f.initFibTab();
+  assert.equal(first.$("fibTicker").value,"4919");
+  assert.equal(typeof first.$("fibMode").onchange,"function");
 });
