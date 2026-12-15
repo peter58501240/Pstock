@@ -173,6 +173,12 @@
 #trendPatternSummary{padding:7px 13px;font-size:12px;color:#475569;border-bottom:1px solid #e9edf2;display:flex;gap:7px;flex-wrap:wrap;align-items:center;line-height:1.4}
 #trendPatternSummary .tr-pattern{font-weight:800;color:#334155}
 #trendPatternSummary .tr-confirm{color:#1d4ed8;font-weight:700}#trendPatternSummary .tr-fail{color:#b45309;font-weight:700}
+.pattern-history{flex-basis:100%;color:#64748b;line-height:1.6}
+.pattern-history summary{cursor:pointer;font-weight:600}
+.pattern-history div{padding:4px 0;border-top:1px solid #e9edf2}
+.pattern-dates{display:flex;flex-wrap:wrap;gap:2px 10px;color:#64748b}
+.pattern-dates span{white-space:nowrap}
+#patternStatus .pattern-dates{margin-top:4px}
 #trendPanel .trend-status{font-size:11px;padding:6px 10px}
 @media(max-width:820px){
  #trendPanel .trend-chart{height:clamp(310px,49svh,480px);min-height:0}
@@ -1514,6 +1520,7 @@ async function autoscaleTrendY(){
   const low=Math.max(0,lo-pad),high=hi+pad*1.6;
   // Keep level labels only when they are visible; suppress nearby numeric ticks.
   const levels=trendOverlayLevels.filter(l=>l.price>=low&&l.price<=high&&bars.some(b=>b.date>=l.start));
+  trendOverlayLevels.forEach(l=>{if(l.note)l.note.textContent=levels.includes(l)?"":"（視窗外）";});
   const rawStep=(high-low)/5, pow=10**Math.floor(Math.log10(rawStep||1));
   const step=[1,2,2.5,5,10].map(n=>n*pow).find(n=>n>=rawStep)||pow*10;
   const ticks=[];for(let y=Math.ceil(low/step)*step;y<=high+step*.00001;y+=step){if(!levels.some(l=>Math.abs(l.price-y)<(high-low)*.048))ticks.push(+y.toPrecision(9));}
@@ -1655,11 +1662,11 @@ function buildSwings(bars,atr,mult=2.4){
       const upTh=swingThreshold(low.y,atrAt(atr,low.i,bars),mult);
       const downTh=swingThreshold(high.y,atrAt(atr,high.i,bars),mult);
       if(up>=upTh && low.i< i){
-        swings.push({...low,type:"L"});
+        swings.push({...low,type:"L",knownI:i});
         direction=1;
         high={i,y:hi,date:bars[i].date};
       }else if(down>=downTh && high.i< i){
-        swings.push({...high,type:"H"});
+        swings.push({...high,type:"H",knownI:i});
         direction=-1;
         low={i,y:lo,date:bars[i].date};
       }
@@ -1670,7 +1677,7 @@ function buildSwings(bars,atr,mult=2.4){
       if(hi>=high.y) high={i,y:hi,date:bars[i].date};
       const th=swingThreshold(high.y,atrAt(atr,high.i,bars),mult);
       if(high.y-lo>=th && high.i<i){
-        swings.push({...high,type:"H"});
+        swings.push({...high,type:"H",knownI:i});
         direction=-1;
         low={i,y:lo,date:bars[i].date};
       }
@@ -1678,7 +1685,7 @@ function buildSwings(bars,atr,mult=2.4){
       if(lo<=low.y) low={i,y:lo,date:bars[i].date};
       const th=swingThreshold(low.y,atrAt(atr,low.i,bars),mult);
       if(hi-low.y>=th && low.i<i){
-        swings.push({...low,type:"L"});
+        swings.push({...low,type:"L",knownI:i});
         direction=1;
         high={i,y:hi,date:bars[i].date};
       }
@@ -1713,8 +1720,8 @@ function localStructurePivots(bars,atr,width=3){
     const a=atrAt(atr,i,bars);
     const maxH=Math.max(...other.map(b=>Number(b.high)));
     const minL=Math.min(...other.map(b=>Number(b.low)));
-    if(hi>=maxH&&hi-minL>=a*0.85) out.push({i,y:hi,date:bars[i].date,type:"H",strength:"local"});
-    if(lo<=minL&&maxH-lo>=a*0.85) out.push({i,y:lo,date:bars[i].date,type:"L",strength:"local"});
+    if(hi>=maxH&&hi-minL>=a*0.85) out.push({i,y:hi,date:bars[i].date,type:"H",strength:"local",knownI:i+width});
+    if(lo<=minL&&maxH-lo>=a*0.85) out.push({i,y:lo,date:bars[i].date,type:"L",strength:"local",knownI:i+width});
   }
   return out;
 }
@@ -2445,12 +2452,12 @@ function initTrendLayerControls(){
   const control=(label,checked,onchange,color)=>{const wrap=document.createElement("label"),box=document.createElement("input");box.type="checkbox";box.checked=checked;box.onchange=()=>onchange(box.checked);const t=document.createElement("span");t.textContent=label;if(color)t.style.color=color;wrap.append(box,t);el.append(wrap);};
   for(const n of [5,20,60,10,120,240])control("MA"+n,trendVisibleMAs.has(n),on=>{if(on)trendVisibleMAs.add(n);else trendVisibleMAs.delete(n);renderTrend(true);},TREND_MA_COLORS[n]);
   control("主要型態",trendShowPattern,on=>{trendShowPattern=on;renderTrend(true);});
-  control("原自動切線",trendShowStructure,on=>{trendShowStructure=on;renderTrend(true);});
+  control("趨勢支撐／壓力",trendShowStructure,on=>{trendShowStructure=on;renderTrend(true);});
 }
 function buildTrendPatternOverlay(bars,result){
   const shapes=[],annotations=[],levels=[];
   const d=result.ambiguous?null:result.primary;
-  if(!d||d.state==="failed")return {shapes,annotations,levels};
+  if(!d||d.state==="failed"||d.state==="historical")return {shapes,annotations,levels};
   // Reuse the existing primary detector and its exact anchor/date indices.
   // Geometry goes behind K bars; no secondary, forecast targets or new rules.
   for(const l of d.lines||[]){
@@ -2460,15 +2467,16 @@ function buildTrendPatternOverlay(bars,result){
   }
   const anchors=(d.anchors||[]).filter(a=>Number.isInteger(a.i)&&bars[a.i]);
   const anchor=Number.isInteger(d.trigger?.confirmedI)&&bars[d.trigger.confirmedI]?d.trigger.confirmedI:anchors.at(-1)?.i;
-  if(Number.isInteger(anchor)){
+  if(d.lifecycle)annotations.push(...pReversalMarkers(d,bars));
+  else if(Number.isInteger(anchor)){
     const bar=bars[anchor];
     // Place marker above the actual high, not on the candle body or price axis.
     annotations.push({xref:"x",yref:"y",x:bar.date,y:Number(bar.high),text:d.state==="confirmed"?"◆ "+d.name:"◇ "+d.name+"（"+pStateText(d.state)+"）",showarrow:true,arrowhead:0,arrowwidth:1,arrowcolor:"#475569",ax:0,ay:-23,font:{size:10,color:"#334155"},bgcolor:"rgba(255,255,255,.96)",borderpad:2,xanchor:anchor>=bars.length-3?"right":"center",captureevents:false});
   }
   // Only an explicit confirmed pattern has hard confirmation/failure levels.
-  if(d.state==="confirmed")for(const [obj,label,color,dash] of [[d.trigger,"確認線","#1d4ed8","dot"],[d.invalidation,"失敗線","#b45309","dash"]]){
+  if(d.state==="confirmed")for(const [obj,label,color,dash] of [[d.trigger,"型態確認價","#1d4ed8","dot"],[d.invalidation,"型態失效價","#b45309","dash"]]){
     if(obj?.price==null||!Number.isFinite(Number(obj.price))||Number(obj.price)<=0)continue;
-    const price=Number(obj.price),i=Math.max(0,d.window.startI,d.window.endI-15),start=bars[i]?.date;if(!start)continue;
+    const price=Number(obj.price),i=d.lifecycle?.knownI??Math.max(0,d.window.startI,d.window.endI-15),start=bars[i]?.date;if(!start)continue;
     shapes.push({type:"line",xref:"x",yref:"y",x0:start,x1:bars.at(-1).date,y0:price,y1:price,line:{color,width:1.4,dash},layer:"below"});
     levels.push({price,label,color,start});
   }
@@ -2478,10 +2486,14 @@ function updateTrendPatternSummary(result,bars){
   const el=$("trendPatternSummary");el.replaceChildren();
   const primary=result.ambiguous?null:result.primary;
   const t=document.createElement("span");t.className="tr-pattern";
-  t.textContent=!trendShowPattern?"主要型態已隱藏":result.ambiguous?"型態尚未明確（不強行判定）":!primary||primary.state==="failed"?"目前無明確型態":"主要："+primary.name+"｜"+pStateText(primary.state)+" "+primary.score;
+  t.textContent=!trendShowPattern?"主要型態已隱藏":result.ambiguous?"型態尚未明確（不強行判定）":!primary?"目前無明確型態":pHeadline(primary);
   el.append(t);
-  for(const l of trendOverlayLevels){const tag=document.createElement("span");tag.className=l.label==="確認線"?"tr-confirm":"tr-fail";tag.textContent=l.label+" "+trendPrice(l.price);el.append(tag);}
-  const small=document.createElement("span");small.style.color="#64748b";small.textContent="判定截至 "+bars.at(-1).date;el.append(small);
+  for(const l of trendOverlayLevels){
+    const tag=document.createElement("span");tag.className=l.label==="型態確認價"?"tr-confirm":"tr-fail";
+    tag.textContent=l.label+" "+trendPrice(l.price);
+    l.note=document.createElement("span");tag.append(l.note);el.append(tag);
+  }
+  if(trendShowPattern)pAppendDates(el,result,bars);
 }
 function renderTrend(preserveView=false){
   if(!historyPayload)return;
@@ -2529,7 +2541,7 @@ function renderTrend(preserveView=false){
     bindTrendPinch();
     setTimeout(()=>{Plotly.Plots.resize(chart);updateTrendDateTicks();scheduleTrendAutoscale();},50);
   });
-  $("trendStatus").textContent=info.name+" "+code+"｜日K與成交量｜"+(auto?auto.summary.join("、"):"MA5／20／60 預設顯示；型態沿用原判定");
+  $("trendStatus").textContent=info.name+" "+code+"｜日K與成交量｜"+(auto?auto.summary.join("、"):"MA5／20／60 預設顯示");
 }
 async function initTrendTab(){
   try{
@@ -2568,7 +2580,7 @@ let patternPinchState=null;
 let patternLastResult=null;
 
 function pClamp(v,a=0,b=100){return Math.max(a,Math.min(b,v));}
-function pStateText(s){return s==="confirmed"?"已確認":s==="near_confirm"?"接近確認":s==="failed"?"失效":"形成中";}
+function pStateText(s){return s==="confirmed"?"已確認":s==="near_confirm"?"接近確認":s==="failed"?"失效":s==="historical"?"歷史參考":"形成中";}
 function pScoreFloor(state){return state==="confirmed"?78:state==="near_confirm"?76:72;}
 function pVolMA(bars,i,n=20){
   let s=0,c=0;
@@ -2629,8 +2641,8 @@ function pDirectionalState(base,dir,trigger){
   if(Math.abs(close-trigger)<=a*0.60) return {state:"near_confirm",confirmedI:null};
   return {state:"forming",confirmedI:null};
 }
-function pVolumeScore(base,state){
-  const i=base.lastI,ma=pVolMA(base.bars,i,20),v=Number(base.bars[i].volume);
+function pVolumeScore(base,state,i=base.lastI){
+  const ma=pVolMA(base.bars,i,20),v=Number(base.bars[i].volume);
   if(!ma||!v) return 0;
   if(state==="confirmed"){
     if(v>=ma*1.60) return 10;
@@ -2643,7 +2655,11 @@ function pBase(bars){
   const major=buildSwings(bars,atr,2.5).filter(p=>!p.forming).map(p=>({...p,strength:"major"}));
   const minor=buildSwings(bars,atr,1.5).filter(p=>!p.forming).map(p=>({...p,strength:"minor"}));
   const local=localStructurePivots(bars,atr,3);
-  const raw=mergePivots([major,minor,local]).sort((a,b)=>a.i-b.i);
+  const pivots=pCompressPivots([major,minor,local],atr,bars);
+  return {bars,atr,major,minor,local,pivots,lastI:bars.length-1};
+}
+function pCompressPivots(groups,atr,bars){
+  const raw=mergePivots(groups);
   const pivots=[];
   for(const p of raw){
     const prev=pivots[pivots.length-1];
@@ -2652,7 +2668,7 @@ function pBase(bars){
     const samePrice=Math.abs(p.y-prev.y)<=Math.max(atrAt(atr,p.i,bars)*0.12,p.y*0.002);
     if(moreExtreme||(samePrice&&strengthRank(p.strength)>strengthRank(prev.strength))) pivots[pivots.length-1]=p;
   }
-  return {bars,atr,major,minor,local,pivots,lastI:bars.length-1};
+  return pivots;
 }
 function pCtx(base,startI,label){
   const endI=base.lastI;
@@ -2957,7 +2973,7 @@ function pDetectTrendBreak(base,bull){
     if(!held) continue;
 
     const yNow=projectedY(t,last);
-    const vol=pVolumeScore(base,"confirmed");
+    const vol=pVolumeScore(base,"confirmed",eventI);
     const freshness=eventI===last?8:eventI===last-1?5:3;
     const confirmations=Math.min(9,(t.confirmations||0)*3);
     const score=pClamp(72+freshness+confirmations+vol);
@@ -3149,38 +3165,95 @@ function pDetectCupHandle(ctx,inverse){
   }
   return best;
 }
-function pDetectVReversal(ctx,bottom){
-  const p=ctx.pivots;if(p.length<3)return null;
-  const turnType=bottom?"L":"H";
-  for(let k=p.length-2;k>=1;k--){
-    const turn=p[k];if(turn.type!==turnType)continue;
-    const left=p[k-1],right=p[k+1];
-    if(left.type===turn.type||right.type===turn.type)continue;
-    const leftSpan=turn.i-left.i,rightSpan=right.i-turn.i;
-    if(leftSpan>18||rightSpan>18||leftSpan<3||rightSpan<3)continue;
-    const a=atrAt(ctx.atr,turn.i,ctx.bars);
-    const leftMove=Math.abs(turn.y-left.y),rightMove=Math.abs(right.y-turn.y);
-    if(leftMove<a*3||rightMove<a*2.5)continue;
-    const sharp=Math.min(leftMove/leftSpan,rightMove/rightSpan)/Math.max(a,0.01);
-    if(sharp<0.22)continue;
-    const prior=pPriorTrend(ctx,left.i,30);
-    if(bottom&&prior!=="down")continue;
-    if(!bottom&&prior!=="up")continue;
-    const trigger=right.y,dir=bottom?"up":"down",st=pDirectionalState(ctx,dir,trigger);
-    const score=pCommonScore(30+Math.min(6,sharp*12),16,15,st.state,pVolumeScore(ctx,st.state),0);
-    return pDetection({
-      id:bottom?23:24,name:bottom?"尖底反轉":"尖頂反轉",family:"v_reversal",
-      exclusiveKey:bottom?"bottom_reversal":"top_reversal",bias:bottom?"bullish":"bearish",
-      state:st.state,score,scale:ctx.label,window:{startI:left.i,endI:ctx.endI},
-      anchors:[{...turn,role:bottom?"反轉低點":"反轉高點"}],
-      lines:[pHLine(bottom?"resistance":"support",trigger,left.i,ctx.endI)],
-      trigger:{type:bottom?"close_above":"close_below",price:trigger,confirmedI:st.confirmedI},
-      invalidation:{type:bottom?"close_below":"close_above",price:turn.y},
-      evidence:[bottom?"左側急跌":"左側急升",bottom?"右側快速折返":"右側快速回落","轉折時間短且斜率大"],
-      warnings:[]
-    });
+// A pivot's date is not the date it became observable. Replay only changes to
+// the confirmed pivot set, before merging strengths or choosing adjacent legs.
+function pReversals(base,windows){
+  const {bars,atr,lastI}=base,scales=windows.slice(1);
+  if(!scales.length)return [];
+  const start=Math.max(0,lastI-scales.at(-1).n+1);
+  const groups=[base.major,base.minor,base.local];
+  const first=scales[0].min-1;
+  const changes=new Set([first]);
+  for(const group of groups)for(const p of group){
+    if(p.i>=start&&p.knownI>=first)changes.add(p.knownI);
   }
-  return null;
+  const found=new Map();
+  for(const i of [...changes].sort((a,b)=>a-b)){
+    const pivots=pCompressPivots(groups.map(g=>g.filter(p=>p.knownI<=i)),atr,bars);
+    const present=new Set();
+    for(let k=1;k<pivots.length-1;k++){
+      const left=pivots[k-1],turn=pivots[k],right=pivots[k+1];
+      if(left.i<start)continue;
+      const leftSpan=turn.i-left.i,rightSpan=right.i-turn.i;
+      if(leftSpan>18||rightSpan>18||leftSpan<3||rightSpan<3)continue;
+      const key=[turn.type,left.date,turn.date,right.date].join(":");
+      present.add(key);
+      if(found.has(key))continue;
+      const bottom=turn.type==="L",a=atrAt(atr,turn.i,bars);
+      const leftMove=bottom?left.y-turn.y:turn.y-left.y;
+      const rightMove=bottom?right.y-turn.y:turn.y-right.y;
+      if(leftMove<a*3||rightMove<a*2.5)continue;
+      const sharp=Math.min(leftMove/leftSpan,rightMove/rightSpan)/Math.max(a,0.01);
+      if(sharp<0.22||pPriorTrend(base,left.i,30)!==(bottom?"down":"up"))continue;
+      // A later right leg cannot rescue an already broken extreme.
+      if(bars.slice(turn.i+1,i).some(b=>bottom?+b.close<turn.y:+b.close>turn.y))continue;
+      found.set(key,{left,turn,right,bottom,sharp,knownI:i,supersededI:null});
+    }
+    for(const [key,v] of found)if(!present.has(key)&&v.supersededI===null)v.supersededI=i;
+  }
+  return [...found.values()].map(v=>{
+    const scale=scales.find(w=>lastI-v.left.i<w.n).label;
+    return pVReversalState(base,v,scale);
+  });
+}
+
+function pVReversalState(base,v,scale){
+  const {left,turn,right,bottom,sharp,knownI,supersededI}=v;
+  const {bars,atr,lastI}=base,dir=bottom?"up":"down",cycle=right.i-left.i;
+  let confirmedI=null,failedI=null,lastTouchI=knownI,retiredI=null,reason="";
+  let state="forming",volume=0;
+  for(let i=knownI;i<=lastI;i++){
+    const close=Number(bars[i].close);
+    if(bottom?close<turn.y:close>turn.y){
+      failedI=i;
+      reason=bottom?"收盤跌破反轉低點":"收盤突破反轉高點";
+      break;
+    }
+    if(retiredI!==null)continue;
+    // One formation span without interaction and a full leg away, or two
+    // spans since discovery/first confirmation. Retirement is not failure.
+    const a=atrAt(atr,i,bars),distance=Math.abs(close-right.y)/a;
+    // A deeper continuation can move the right pivot after a breakout.
+    // It must not rewrite the already confirmed pair of prices.
+    if(i===supersededI&&confirmedI===null)reason="轉折已被新結構取代";
+    else if(i-(confirmedI??knownI)>2*cycle)reason="已超過兩個型態週期";
+    else if(i-lastTouchI>cycle&&distance>2.5)reason="一個型態週期未回測且已遠離確認價";
+    if(reason){retiredI=i;continue;}
+    const day={...base,startI:left.i,lastI:i};
+    if(confirmedI===null){
+      state=pDirectionalState(day,dir,right.y).state;
+      if(state==="confirmed"){
+        confirmedI=lastTouchI=i;
+        volume=pVolumeScore(day,state);
+      }
+    }
+    if(distance<=0.60||(+bars[i].low<=right.y&&+bars[i].high>=right.y))lastTouchI=i;
+  }
+  const geometry=30+Math.min(6,sharp*12);
+  const score=pCommonScore(geometry,16,15,state,volume);
+  const d=pDetection({
+    id:bottom?23:24,name:bottom?"尖底反轉":"尖頂反轉",family:"v_reversal",
+    exclusiveKey:bottom?"bottom_reversal":"top_reversal",bias:bottom?"bullish":"bearish",
+    state:failedI!==null?"failed":retiredI!==null?"historical":state,score,scale,
+    window:{startI:left.i,endI:lastI},
+    anchors:[{...left,role:"左側"},{...turn,role:bottom?"反轉低點":"反轉高點"},{...right,role:"右側"}],
+    lines:[pHLine(bottom?"resistance":"support",right.y,right.i,lastI)],
+    trigger:{type:bottom?"close_above":"close_below",price:right.y,confirmedI},
+    invalidation:{type:bottom?"close_below":"close_above",price:turn.y},
+    evidence:[bottom?"左側急跌":"左側急升",bottom?"右側快速折返":"右側快速回落","轉折時間短且斜率大"]
+  });
+  d.lifecycle={turnI:turn.i,knownI,confirmedI,failedI,retiredI,lastTouchI,reason,geometry,volume,cycle};
+  return d;
 }
 function pDetectDiamond(ctx,bottom){
   const seq=pPivotSeq(ctx,7);if(!seq)return null;
@@ -3311,7 +3384,7 @@ function pDetectIsland(ctx,bull){
       const zoneLow=Math.min(g1.low,g1.high,g2.low,g2.high),zoneHigh=Math.max(g1.low,g1.high,g2.low,g2.high);
       return pDetection({
         id:31,name:"島狀反轉",family:"gap",exclusiveKey:"gap_event",bias:bull?"bullish":"bearish",
-        state:"confirmed",score:pClamp(82+Math.min(10,islandBars*2)+pVolumeScore(ctx,"confirmed")),scale:ctx.label,
+        state:"confirmed",score:pClamp(82+Math.min(10,islandBars*2)+pVolumeScore(ctx,"confirmed",g2.i)),scale:ctx.label,
         window:{startI:Math.max(ctx.startI,g1.i-5),endI:ctx.endI},
         anchors:[{role:"缺口1",i:g1.i,date:ctx.bars[g1.i].date,price:(g1.low+g1.high)/2},{role:"缺口2",i:g2.i,date:ctx.bars[g2.i].date,price:(g2.low+g2.high)/2}],
         lines:[pHLine("support",zoneLow,g1.i-1,g2.i+2),pHLine("resistance",zoneHigh,g1.i-1,g2.i+2)],
@@ -3378,7 +3451,7 @@ function pDetectContinuationGap(ctx){
     if(age<12)continue;
     return pDetection({
       id:34,name:"持續缺口",family:"gap",exclusiveKey:"gap_event",bias:g.dir==="up"?"bullish":"bearish",
-      state:"confirmed",score:pClamp(78+Math.min(8,g.size/a*3)+pVolumeScore(ctx,"confirmed")),scale:ctx.label,
+      state:"confirmed",score:pClamp(78+Math.min(8,g.size/a*3)+pVolumeScore(ctx,"confirmed",i)),scale:ctx.label,
       window:{startI:Math.max(ctx.startI,i-45),endI:ctx.endI},
       anchors:[{role:"持續缺口",i,date:ctx.bars[i].date,price:(g.low+g.high)/2}],
       lines:[pHLine("support",g.dir==="up"?g.low:g.high,i-1,ctx.endI)],
@@ -3407,7 +3480,7 @@ function pDetectExhaustionGap(ctx){
     if(accel<2.5)continue;
     return pDetection({
       id:35,name:"竭盡缺口",family:"gap",exclusiveKey:"gap_event",bias:g.dir==="up"?"bearish":"bullish",
-      state:"confirmed",score:pClamp(82+Math.min(8,reverse/a*3)+pVolumeScore(ctx,"confirmed")),scale:ctx.label,
+      state:"confirmed",score:pClamp(82+Math.min(8,reverse/a*3)+pVolumeScore(ctx,"confirmed",fill.fillI)),scale:ctx.label,
       window:{startI:Math.max(ctx.startI,i-45),endI:ctx.endI},
       anchors:[{role:"竭盡缺口",i,date:ctx.bars[i].date,price:(g.low+g.high)/2}],
       lines:[pHLine("trend",g.dir==="up"?g.low:g.high,i-1,ctx.endI)],
@@ -3878,14 +3951,14 @@ function pDetectThreeDrives(ctx){
 }
 
 function pScanPatterns(bars,mode="all"){
-  if(!bars||bars.length<25) return {detections:[],primary:null,secondary:null,ambiguous:false};
+  if(!bars||bars.length<25) return {detections:[],history:[],primary:null,secondary:null,ambiguous:false};
   const base=pBase(bars),last=base.lastI;
   const windows=[
     {label:"短期",n:40,min:15},
     {label:"中期",n:90,min:35},
     {label:"長期",n:180,min:80}
   ].filter(w=>bars.length>=w.min);
-  const detections=[];
+  const detections=pReversals(base,windows);
   for(const w of windows){
     const ctx=pCtx(base,Math.max(0,last-w.n+1),w.label);
     const ds=[
@@ -3900,7 +3973,6 @@ function pScanPatterns(bars,mode="all"){
       ...(w.label!=="短期"?[
         pDetectRounded(ctx,true),pDetectRounded(ctx,false),
         pDetectCupHandle(ctx,false),pDetectCupHandle(ctx,true),
-        pDetectVReversal(ctx,true),pDetectVReversal(ctx,false),
         pDetectDiamond(ctx,true),pDetectDiamond(ctx,false)
       ]:[]),
       pDetectBroadening(ctx,false),pDetectBroadening(ctx,true),
@@ -3931,36 +4003,50 @@ function pScanPatterns(bars,mode="all"){
   }
   detections.push(pDetectTrendBreak(base,true),pDetectTrendBreak(base,false));
 
-  let valid=detections.filter(Boolean).filter(d=>d.score>=pScoreFloor(d.state));
-  if(mode==="confirmed") valid=valid.filter(d=>d.state==="confirmed");
+  return pSelectPatterns(base,detections.filter(Boolean),mode);
+}
 
-  // De-duplicate same detector across 15~180 bar windows.
-  const byId=new Map();
-  for(const d of valid){
-    const old=byId.get(d.id);
-    if(!old||d.score>old.score) byId.set(d.id,d);
+function pSelectPatterns(base,detections,mode){
+  const {bars,lastI}=base,byAnchors=new Map(),history=[];
+  const events=new Set(["trend_break","gap","false_break","acceleration_reversal"]);
+  for(const d of detections){
+    if(d.state==="failed"||d.state==="historical"){history.push(d);continue;}
+    if(d.score<pScoreFloor(d.state)||(mode==="confirmed"&&d.state!=="confirmed"))continue;
+    const key=[d.id,d.bias,...d.anchors.map(a=>bars[a.i]?.date??a.date)].join(":");
+    if(!byAnchors.has(key)||d.score>byAnchors.get(key).score)byAnchors.set(key,d);
   }
-  valid=[...byId.values()].sort((a,b)=>b.score-a.score);
-
-  if(!valid.length) return {detections:[],primary:null,secondary:null,ambiguous:false};
-
-  // Event/method patterns are useful context but should not erase the underlying structure.
-  const eventFamilies=new Set(["trend_break","gap","false_break","measured_move","acceleration_reversal"]);
-  const structural=valid.filter(d=>!eventFamilies.has(d.family));
-  const events=valid.filter(d=>eventFamilies.has(d.family));
-  let first=structural[0]||events[0]||null;
-  if(!first) return {detections:[],primary:null,secondary:null,ambiguous:false};
-
-  const structuralSecond=structural.find(d=>d!==first);
-  if(structuralSecond&&first.exclusiveKey===structuralSecond.exclusiveKey&&Math.abs(first.score-structuralSecond.score)<6){
-    return {detections:valid,primary:null,secondary:null,ambiguous:true,ambiguousPair:[first,structuralSecond]};
+  const valid=[];
+  for(const d of byAnchors.values()){
+    const life=d.lifecycle,eventI=d.trigger?.confirmedI??d.anchors.at(-1)?.i;
+    d.isEvent=events.has(d.family);
+    // Use the existing false-break lookback for recent events. A past gap
+    // with a fixed invalidation price must not replace a retired reversal.
+    if(d.family==="gap"&&d.invalidation){
+      const {type,price}=d.invalidation;
+      const failed=bars.slice(eventI+1).some(b=>type==="close_below"?+b.close<price:type==="close_above"&&+b.close>price);
+      if(failed){history.push({...d,state:"failed"});continue;}
+    }
+    if(d.isEvent&&lastI-eventI>3){history.push({...d,state:"historical"});continue;}
+    // Relevance changes rank, not the shape score or its admission threshold.
+    const recent=life?lastI-life.lastTouchI<=life.cycle:false;
+    const ready=d.state==="confirmed"||d.state==="near_confirm";
+    d.priority=d.family==="measured_move"?0:d.isEvent?(d.state==="confirmed"?2:1):
+      ready&&(!life||recent)?3:1;
+    d.relevanceI=life?.lastTouchI??eventI??d.window.startI;
+    valid.push(d);
   }
-
-  let secondary=valid.find(d=>d!==first&&d.exclusiveKey!==first.exclusiveKey&&d.score>=72)||null;
-  // A confirmed trend break is useful context, but should not replace the structure itself.
-  if(!eventFamilies.has(first.family)&&events[0]&&events[0].score>=72) secondary=events[0];
-
-  return {detections:valid,primary:first,secondary,ambiguous:false};
+  valid.sort((a,b)=>b.priority-a.priority||b.score-a.score||b.relevanceI-a.relevanceI);
+  const result={detections:valid,history,primary:null,secondary:null,ambiguous:false};
+  const first=valid[0];
+  if(!first?.priority)return result;
+  const rival=valid.find(d=>d.priority===first.priority&&d.exclusiveKey===first.exclusiveKey&&
+    (d.id!==first.id||d.bias!==first.bias));
+  if(!first.isEvent&&rival&&Math.abs(first.score-rival.score)<6){
+    return {...result,ambiguous:true,ambiguousPair:[first,rival]};
+  }
+  const others=valid.filter(d=>d.exclusiveKey!==first.exclusiveKey);
+  const secondary=others.find(d=>d.isEvent!==first.isEvent)??others[0]??null;
+  return {...result,primary:first,secondary};
 }
 
 function pRoleStyle(role,secondary=false){
@@ -3972,9 +4058,48 @@ function pRoleStyle(role,secondary=false){
   if(role==="target") return {color:"rgba(202,138,4,"+alpha+")",dash:"dot"};
   return {color:"rgba(100,116,139,"+alpha+")",dash:"dash"};
 }
+function pHeadline(d){
+  return (d.isEvent?"近期事件：":"主要：")+d.name+"｜"+pStateText(d.state)+" "+d.score;
+}
+function pAppendDates(el,result,bars){
+  const d=result.primary,life=d?.lifecycle,parts=[];
+  if(life)parts.push("轉折 "+bars[life.turnI].date,"可辨認 "+bars[life.knownI].date);
+  if(life?.confirmedI!=null)parts.push("首次確認 "+bars[life.confirmedI].date);
+  if(d?.isEvent&&d.trigger?.confirmedI!=null)parts.push("事件日 "+bars[d.trigger.confirmedI].date);
+  parts.push("判定截至 "+bars.at(-1).date);
+  const note=document.createElement("span");note.className="pattern-dates";
+  for(const part of parts){
+    const item=document.createElement("span");item.textContent=part;note.append(item);
+  }
+  el.append(note);
+  const prior=result.history.filter(h=>h.lifecycle?.confirmedI!=null).sort((a,b)=>b.lifecycle.confirmedI-a.lifecycle.confirmedI);
+  if(!prior.length)return;
+  const details=document.createElement("details"),summary=document.createElement("summary");
+  details.className="pattern-history";
+  summary.textContent="歷史反轉 "+prior.length+" 筆（非當期）";details.append(summary);
+  for(const h of prior){
+    const v=h.lifecycle,row=document.createElement("div");
+    row.textContent=bars[v.turnI].date+" "+h.name+" "+trendPrice(h.invalidation.price)+
+      "｜右側 "+bars[h.anchors[2].i].date+" "+trendPrice(h.trigger.price)+
+      "｜首次確認 "+bars[v.confirmedI].date+"｜"+bars[v.failedI??v.retiredI].date+
+      " "+pStateText(h.state)+"："+v.reason;
+    details.append(row);
+  }
+  el.append(details);
+}
+function pReversalMarkers(d,bars){
+  const {turnI,confirmedI}=d.lifecycle,bottom=d.bias==="bullish";
+  const mark=(i,y,text,below)=>({xref:"x",yref:"y",x:bars[i].date,y,text,
+    showarrow:true,arrowhead:0,arrowwidth:1,arrowcolor:"#475569",ax:0,ay:below?19:-19,
+    font:{size:10,color:"#334155"},bgcolor:"rgba(255,255,255,.95)",borderpad:1,
+    xanchor:i>=bars.length-5?"right":"center",captureevents:false});
+  const markers=[mark(turnI,d.invalidation.price,d.name,bottom)];
+  if(confirmedI!==null)markers.push(mark(confirmedI,+bars[confirmedI].close,"首次確認",!bottom));
+  return markers;
+}
 function pOverlay(d,bars,secondary=false){
   const shapes=[],annotations=[],traces=[];
-  if(!d) return {shapes,annotations,traces};
+  if(!d||d.state==="historical"||d.state==="failed") return {shapes,annotations,traces};
   const end=Math.min(bars.length-1,d.window.endI+8);
   const ys=[];
   for(const line of d.lines){
@@ -3996,17 +4121,21 @@ function pOverlay(d,bars,secondary=false){
       line:{color:"rgba(245,158,11,.65)",width:1,dash:"dot"},layer:"below"});
     ys.push(Number(z.low),Number(z.high));
   }
-    if(d.trigger&&Number.isFinite(Number(d.trigger.price))){
-    const s=Math.max(d.window.startI,d.window.endI-8);
+  if(d.trigger&&Number.isFinite(Number(d.trigger.price))){
+    const s=d.lifecycle?.knownI??Math.max(d.window.startI,d.window.endI-8);
     shapes.push({type:"line",xref:"x",yref:"y",x0:bars[s].date,y0:d.trigger.price,x1:bars[end].date,y1:d.trigger.price,
       line:{color:d.state==="confirmed"?"#16a34a":"#f59e0b",width:1.6,dash:"dot"},layer:"above"});
     ys.push(Number(d.trigger.price));
   }
   if(d.invalidation&&Number.isFinite(Number(d.invalidation.price))){
-    const s=Math.max(d.window.startI,d.window.endI-6);
+    const s=d.lifecycle?.knownI??Math.max(d.window.startI,d.window.endI-6);
     shapes.push({type:"line",xref:"x",yref:"y",x0:bars[s].date,y0:d.invalidation.price,x1:bars[end].date,y1:d.invalidation.price,
       line:{color:"rgba(100,116,139,.65)",width:1.2,dash:"dash"},layer:"above"});
     ys.push(Number(d.invalidation.price));
+  }
+  if(d.lifecycle){
+    annotations.push(...pReversalMarkers(d,bars));
+    return {shapes,annotations,traces};
   }
   if(d.anchors.length){
     const ax=[],ay=[],at=[];
@@ -4019,7 +4148,8 @@ function pOverlay(d,bars,secondary=false){
       text:at,textposition:"top center",showlegend:false,hovertemplate:"%{x|%-m/%-d}<br>%{y:.2f}<extra></extra>"});
   }
   const labelY=ys.length?Math.max(...ys):Number(bars[d.window.endI].high);
-  annotations.push({x:bars[Math.min(end,bars.length-1)].date,y:labelY,xref:"x",yref:"y",
+  const labelI=d.isEvent?(d.trigger?.confirmedI??d.anchors.at(-1)?.i):end;
+  annotations.push({x:bars[labelI??end].date,y:labelY,xref:"x",yref:"y",
     text:d.name+"｜"+pStateText(d.state)+" "+d.score,showarrow:false,xanchor:"right",yanchor:"bottom",
     font:{size:secondary?10:12,color:secondary?"#475569":"#111827"},bgcolor:"rgba(255,255,255,.92)",
     bordercolor:secondary?"#94a3b8":"#111827",borderwidth:1,borderpad:4});
@@ -4047,7 +4177,8 @@ async function autoscalePatternY(){
   const bars=patternVisibleBars();if(!bars.length)return;
   let lo=Math.min(...bars.map(b=>Number(b.low))),hi=Math.max(...bars.map(b=>Number(b.high)));
   const vol=Math.max(...bars.map(b=>Number(b.volume)||0));
-  const pad=Math.max((hi-lo)*0.06,hi*0.006);
+  const hasReversal=patternLastResult?.primary?.lifecycle||patternLastResult?.secondary?.lifecycle;
+  const pad=Math.max((hi-lo)*(hasReversal?0.16:0.06),hi*0.006);
   patternAutoScaling=true;
   try{await Plotly.relayout("patternChart",{"yaxis.range":[Math.max(0,lo-pad),hi+pad],"yaxis2.range":[0,vol>0?vol*1.15:1]});}
   finally{patternAutoScaling=false;}
@@ -4104,10 +4235,11 @@ function renderPattern(){
     $("patternStatus").textContent=info.name+" "+code+"｜目前無明確型態";
   }else{
     const ptn=result.primary,sec=result.secondary;
-    $("patternStatus").innerHTML='<span class="pattern-badge '+ptn.state+'">主要：'+ptn.name+'｜'+pStateText(ptn.state)+' '+ptn.score+'</span>'+
+    $("patternStatus").innerHTML='<span class="pattern-badge '+ptn.state+'">'+pHeadline(ptn)+'</span>'+
       (sec?'<span class="pattern-badge '+sec.state+'">次級：'+sec.name+'｜'+pStateText(sec.state)+' '+sec.score+'</span>':"")+
       '<span class="pattern-evidence">'+ptn.scale+'｜'+ptn.evidence.slice(0,3).join("；")+'</span>';
   }
+  pAppendDates($("patternStatus"),result,patternBars);
 }
 async function togglePatternFullscreen(){
   const panel=$("patternPanel"),btn=$("patternFullscreenBtn");
