@@ -215,7 +215,7 @@
         <div class="card ph-stat ph-total-card"><div class="label">累積損益</div><div id="totalPnl" class="ph-number" data-private title="累積損益 ÷ 原始股票本金">--</div><div class="hint">以本金為報酬率基準</div></div>
         <div class="card ph-stat"><div class="label">未實現損益</div><div id="unrealized" class="ph-number" data-private>--</div><div class="hint">已扣預估賣出費稅</div></div>
         <div class="card ph-stat"><div class="label">已實現損益</div><div id="portfolioRealized" class="ph-number" data-private title="累積已實現投資收益（含股息及折讓）÷ 已出售持股成本">--</div><div class="hint">含股息及折讓</div></div>
-        <div class="card ph-stat"><div class="label" id="portfolioDailyLabel">當日變動</div><div id="portfolioDaily" class="ph-number" data-private>--</div><div class="hint">持股價格變動</div></div>
+        <div class="card ph-stat"><div class="label" id="portfolioDailyLabel">當日變動</div><div id="portfolioDaily" class="ph-number" data-private>--</div><div class="hint" id="portfolioDailyHint">持股價格變動</div></div>
         <div class="card ph-stat"><div class="label">交割後現金</div><div id="cashValue" class="ph-number" data-private>--</div><div class="hint">已扣除 12/03 私人提款及 12/11 預估買進交割款</div></div>
         <div class="card ph-stat"><div class="label">核心股票本金</div><div id="portfolioCapital" class="ph-number" data-private>--</div><div class="hint">固定績效基準</div></div>
         <div class="card ph-stat"><div class="label">目前持股成本</div><div id="stockCost" class="ph-number" data-private>--</div><div class="hint">含買進手續費</div></div>
@@ -1257,24 +1257,42 @@ function portfolioDay(){
   const p=taipeiNowParts();
   return p.year+"-"+p.month+"-"+p.day;
 }
+function portfolioInSession(){
+  const p=taipeiNowParts();
+  return isTaiwanMarketHours()&&Number(p.hour)*60+Number(p.minute)>=9*60&&Number(p.hour)*60+Number(p.minute)<13*60+30;
+}
+function portfolioValidClose(item,day){
+  return !!day&&item?.market_date===day&&typeof item.close==="number"&&Number.isFinite(item.close)&&item.close>0;
+}
+function portfolioQuote(h){
+  const lp=liveOk?livePrices[h.code]:null, p=pricePayload.prices?.[h.code], d=pricePayload.portfolio_daily;
+  if(portfolioInSession()&&lp)return {close:lp.close,prev:lp.prev,source:"即時"};
+  const official=d?.prices?.[h.code];
+  if(portfolioValidClose(official,d?.trade_date))return {close:official.close,prev:null,source:official.source,date:official.market_date};
+  if(portfolioValidClose(p,p?.market_date))return {close:p.close,prev:null,source:(p.source||"收盤")+" 備援 "+p.market_date.slice(5)};
+  if(lp)return {close:lp.close,prev:lp.prev,source:"即時備援（日期未核）"};
+  return {close:h.fallback,prev:null,source:"備援（日期未核）"};
+}
 function portfolioDailyChange(rows,payload,day){
-  // For live quotes use their previous-close field only with a full quote set
-  // during the session. Outside the session derive from verified daily closes.
-  let base=0, current=0;
-  const during=isTaiwanMarketHours()&&Number(taipeiNowParts().hour)*60+Number(taipeiNowParts().minute)>=9*60;
-  if(during&&liveOk&&rows.every(r=>livePrices[r.code]&&Number.isFinite(r.prev)&&r.prev>0)){
-    for(const r of rows){base+=r.qty*r.prev;current+=r.value;}
-  }else{
-    const official=pricePayload.market_date;
-    if(!official||!payload||!rows.every(r=>pricePayload.prices?.[r.code]?.market_date===official))return null;
-    for(const r of rows){
-      const bars=(payload.tickers?.[r.code]?.bars||[]).filter(b=>b.date<=official&&Number(b.close)>0).sort((a,b)=>a.date.localeCompare(b.date));
-      const latest=bars[bars.length-1],prev=bars[bars.length-2];
-      if(!latest||latest.date!==official||!prev)return null;
-      base+=r.qty*Number(prev.close);current+=r.qty*Number(pricePayload.prices[r.code].close);
-    }
+  // During the session retain the supplier's live/previous-close pair only
+  // when every holding has it. Outside the session use exact official pairs.
+  let base=0,current=0;
+  if(portfolioInSession()&&liveOk&&rows.length&&rows.every(r=>livePrices[r.code]&&Number.isFinite(r.prev)&&r.prev>0&&r.source==="即時")){
+    for(const r of rows){base+=r.qty*r.prev;current+=r.qty*r.close;}
+    return {amount:Math.round(current-base),pct:100*(current-base)/base,live:true,covered:rows.length,total:rows.length,missing:[]};
   }
-  return base>0?{amount:Math.round(current-base),pct:100*(current-base)/base,live:!!(during&&liveOk&&rows.every(r=>livePrices[r.code]&&Number.isFinite(r.prev)&&r.prev>0))}:null;
+  const d=pricePayload.portfolio_daily?.basis==="official_unadjusted_close"?pricePayload.portfolio_daily:null, trade=d?.trade_date, previous=d?.previous_date;
+  const missing=[],sources=new Set();let covered=0;
+  for(const r of rows){
+    const now=d?.prices?.[r.code],prev=d?.previous_prices?.[r.code];
+    const why=[];
+    if(!portfolioValidClose(now,trade))why.push("當日收盤");
+    if(!portfolioValidClose(prev,previous)||!trade||!previous||previous>=trade)why.push("前一交易日收盤");
+    if(why.length){missing.push(r.code+" 缺"+why.join("／"));continue;}
+    base+=r.qty*prev.close;current+=r.qty*now.close;covered++;
+    sources.add(now.source);sources.add(prev.source);
+  }
+  return {amount:base>0?Math.round(current-base):null,pct:base>0?100*(current-base)/base:null,live:false,covered,total:rows.length,missing,trade,previous,sources:[...sources],errors:d?.errors||[]};
 }
 async function loadPortfolioHistory(){
   if(portfolioHistory)return;
@@ -1347,17 +1365,22 @@ function renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,t
   pair("portfolioRealized",REALIZED_TOTAL,soldCost?100*REALIZED_TOTAL/soldCost:null);
   pair("totalPnl",totalPnl,totalReturn);
   const daily=portfolioDailyChange(rows,portfolioHistory,portfolioDay());
-  $("portfolioDailyLabel").textContent=daily&&!daily.live?"最近交易日變動":"當日變動";
-  pair("portfolioDaily",daily?.amount,daily?.pct);
-  const allLive=liveOk&&rows.every(r=>livePrices[r.code]);
-  $("sourceNote").textContent=allLive&&liveUpdatedAt?"報價 "+liveUpdatedAt.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei",hour:"2-digit",minute:"2-digit"}):pricePayload.market_date?"收盤 "+pricePayload.market_date.slice(5).replace("-","/"):"備援價格";
+  $("portfolioDailyLabel").textContent=daily.live?"當日變動":daily.covered<daily.total?"最近交易日變動（部分）":"最近交易日變動";
+  pair("portfolioDaily",daily.amount,daily.pct);
+  const hint=$("portfolioDailyHint");
+  const dates=daily.trade&&daily.previous?daily.previous.slice(5)+" → "+daily.trade.slice(5):"交易日期待核對";
+  hint.textContent=daily.live?"盤中報價／來源前收":dates+"｜"+daily.covered+"/"+daily.total+" 檔"+(daily.missing.length?"；"+daily.missing.join("、"):"；官方收盤價（未還原）");
+  hint.title=[...(daily.sources||[]),...(daily.errors||[])].join("\n");
+  const allLive=portfolioInSession()&&liveOk&&rows.every(r=>r.source==="即時");
+  const closeDay=pricePayload.portfolio_daily?.trade_date;
+  const allOfficial=closeDay&&rows.every(r=>r.quoteDate===closeDay);
+  $("sourceNote").textContent=allLive&&liveUpdatedAt?"盤中報價 "+liveUpdatedAt.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei",hour:"2-digit",minute:"2-digit"}):allOfficial?"官方收盤 "+closeDay.slice(5):"市值含備援／不同日期價格";
 }
 
 function render(){
   const rows=holdings.map(h=>{
-    const lp=livePrices[h.code];
-    const p=pricePayload.prices?.[h.code];
-    const close=Number(lp?.close ?? p?.close ?? h.fallback);
+    const quote=portfolioQuote(h);
+    const close=Number(quote.close);
     const value=Math.round(h.qty*close);
     // 券商試算口徑：依「庫存原始批次」逐批估算賣出成本，再加總。
     // 三民券商畫面會對每個庫存批次分別無條件捨去手續費/證交稅，
@@ -1372,7 +1395,7 @@ function render(){
     const netSellValue=value-sellFee-sellTax;
     const pnl=netSellValue-h.cost;
     const ret=100*pnl/h.cost;
-    return {...h,close,value,netSellValue,sellFee,sellTax,pnl,ret,source:lp?"即時":(p?.source||"備援"),prev:lp?.prev??null};
+    return {...h,close,value,netSellValue,sellFee,sellTax,pnl,ret,source:quote.source,prev:quote.prev,quoteDate:quote.date};
   });
   const totalCost=rows.reduce((s,x)=>s+x.cost,0);
   const marketValue=rows.reduce((s,x)=>s+x.value,0);
@@ -1381,10 +1404,13 @@ function render(){
   const totalReturn=100*totalPnl/CAPITAL;
   const actualAssets=marketValue+CASH;
   const restoredAssets=actualAssets+PRIVATE_NET;
-  if(liveOk && liveUpdatedAt){
-    $("marketDate").textContent="即時："+liveUpdatedAt.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei"});
+  const officialDay=pricePayload.portfolio_daily?.trade_date;
+  if(portfolioInSession()&&liveOk&&liveUpdatedAt&&rows.every(r=>r.source==="即時")){
+    $("marketDate").textContent="盤中報價："+liveUpdatedAt.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei"});
+  }else if(officialDay&&rows.every(r=>r.quoteDate===officialDay)){
+    $("marketDate").textContent="官方收盤："+officialDay;
   }else{
-    $("marketDate").textContent="收盤："+(pricePayload.market_date||"備援 2026/10/07");
+    $("marketDate").textContent="價格來源／日期不完整";
   }
   renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,totalReturn);
   $("actualAssets").textContent=nf.format(actualAssets);

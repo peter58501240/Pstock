@@ -6,6 +6,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.request import Request, urlopen
 from run_screener import fetch_twse_recent, fetch_tpex_recent, latest_closed_weekday
+from portfolio_quotes import build_daily
 
 SYMBOLS = {
     # Current holdings
@@ -176,6 +177,8 @@ def main():
         errors.append("TPEx: 無有效官方行情")
     merged.update(otc)
 
+    # Independent portfolio-only official pairs; keep chart and screener prices unchanged.
+    daily = build_daily(merged, SYMBOLS, expected, lambda url: json.loads(get_text(url, timeout=12)))
     now = datetime.now(TZ)
     found_dates = sorted({
         v.get("market_date") for v in merged.values() if v.get("market_date")
@@ -198,6 +201,7 @@ def main():
         "latest_available_date": found_dates[-1] if found_dates else None,
         "stale_codes": stale_codes,
         "prices": merged,
+        "portfolio_daily": daily,
         "missing": missing,
         "errors": errors,
     }
