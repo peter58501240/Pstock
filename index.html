@@ -1128,6 +1128,8 @@ let pricePayload={prices:{}};
 let livePrices={};
 let liveUpdatedAt=null;
 let liveOk=false;
+let liveRequestId=0;
+let closingRequestId=0;
 
 function taipeiNowParts(){
   const parts=new Intl.DateTimeFormat("en-CA",{
@@ -1144,46 +1146,85 @@ function isTaiwanMarketHours(){
 }
 
 async function loadClosingFallback(){
+  const request=++closingRequestId;
   try{
     const r=await fetch("data/prices.json?ts="+Date.now(),{cache:"no-store"});
     if(!r.ok) throw new Error("HTTP "+r.status);
-    pricePayload=await r.json();
+    const next=await r.json();
+    if(request!==closingRequestId)return;
+    pricePayload=next;
   }catch(e){
+    if(request!==closingRequestId)return;
     pricePayload={prices:{},errors:[String(e)],market_date:null};
   }
   render();
   renderRealized();
 }
 
+// Keep the original FORMAT price fields. Timestamp is optional metadata,
+// and a second, unfiltered request can supply a matching quote's timestamp.
+function portfolioQuoteEpoch(value){
+  const n=Number(value);
+  if(!Number.isFinite(n)||n<=0)return null;
+  if(n>=1000000000&&n<10000000000)return n*1000;
+  if(n>=1000000000000&&n<10000000000000)return n;
+  return null;
+}
 async function loadRealtime(){
+  const request=++liveRequestId;
   const quoteCodes=[...new Set([...holdings.map(h=>h.code),...realized.map(r=>r.code)])];
+  const endpoint="https://ws.api.cnyes.com/ws/api/v1/quote/quotes/";
   const symbols=quoteCodes.map(code=>"TWS:"+code+":STOCK").join(",");
-  const url="https://ws.api.cnyes.com/ws/api/v1/quote/quotes/"+symbols+"?column=FORMAT&_="+Date.now();
+  const next={};
+  const seen=new Set();
   try{
-    const r=await fetch(url,{cache:"no-store",mode:"cors"});
+    const r=await fetch(endpoint+symbols+"?column=FORMAT&_="+Date.now(),{cache:"no-store",mode:"cors"});
     if(!r.ok) throw new Error("HTTP "+r.status);
     const j=await r.json();
-    const next={};
     for(const item of (j.data||[])){
       const code=String(item["200010"]||"").trim();
-      const px=Number(item["200026"]);
-      const prev=Number(item["200031"]);
-      if(code && Number.isFinite(px) && px>0){
-        next[code]={close:px,prev:Number.isFinite(prev)?prev:null,source:"即時"};
+      const px=Number(item["200026"]),prev=Number(item["200031"]);
+      const duplicate=seen.has(code);seen.add(code);
+      if(next[code]&&duplicate)next[code].dailyDuplicate=true;
+      if(code&&Number.isFinite(px)&&px>0){
+        next[code]={close:px,prev:Number.isFinite(prev)?prev:null,source:"即時",
+          quoteAt:portfolioQuoteEpoch(item["200007"]),dailyDuplicate:duplicate,
+          dailyCodeOK:quoteCodes.includes(code)&&(!item["0"]||item["0"]==="TWS:"+code+":STOCK")};
       }
     }
-    if(Object.keys(next).length){
-      livePrices=next;
-      liveUpdatedAt=new Date();
-      liveOk=true;
-    }else{
-      liveOk=false;
+  }catch(e){/* Missing batch is not a holiday or a dated quote. */}
+  if(request!==liveRequestId)return;
+  livePrices=next;liveOk=Object.keys(next).length>0;liveUpdatedAt=liveOk?new Date():null;
+  // Never hold back the original price rendering while checking optional metadata.
+  render();renderRealized();
+  const day=portfolioDay(),p=taipeiNowParts(),mins=Number(p.hour)*60+Number(p.minute);
+  const formal=portfolioDailyCalculate(holdings,day,false);
+  if(portfolioDailyCalendar(day).state==="closed"||mins<540||(mins>=810&&formal.trade===day&&formal.covered===formal.total))return;
+  const needs=holdings.map(h=>h.code).filter(code=>{
+    const q=next[code];return !q||(q.dailyCodeOK&&!q.dailyDuplicate&&!portfolioDailyQuoteTime(q,day));
+  });
+  if(!needs.length)return;
+  try{
+    const r=await fetch(endpoint+needs.map(code=>"TWS:"+code+":STOCK").join(",")+"?_="+Date.now(),{cache:"no-store",mode:"cors"});
+    if(!r.ok)throw new Error("HTTP "+r.status);
+    const j=await r.json();if(request!==liveRequestId)return;
+    const counts=new Map();for(const item of (j.data||[])){const c=String(item["200010"]||"").trim();counts.set(c,(counts.get(c)||0)+1);}
+    for(const item of (j.data||[])){
+      const code=String(item["200010"]||"").trim(),q=next[code];
+      if(!needs.includes(code)||counts.get(code)!==1||item["0"]!=="TWS:"+code+":STOCK")continue;
+      const quoteAt=portfolioQuoteEpoch(item["200007"]);
+      if(!portfolioDailyQuoteTime({quoteAt},day))continue;
+      const px=Number(item["200026"]),prev=Number(item["200031"]);
+      if(Number.isFinite(px)&&px>0&&Number.isFinite(prev)&&prev>0){
+        // Same formatted fields as the original request, with its own verified date.
+        next[code]={close:px,prev,source:"即時",quoteAt,dailyDuplicate:false,dailyCodeOK:true};
+      }else if(q&&!Number.isFinite(q.quoteAt)&&Number(item["6"])===q.close&&Number(item["21"])===q.prev){
+        // Raw-field mapping is not verified for this endpoint; use only an exact pair match.
+        q.quoteAt=quoteAt;
+      }
     }
-  }catch(e){
-    liveOk=false;
-  }
-  render();
-  renderRealized();
+  }catch(e){/* Keep the original price and the explicit unknown-date flag. */}
+  if(request===liveRequestId){liveOk=Object.keys(next).length>0;if(liveOk&&!liveUpdatedAt)liveUpdatedAt=new Date();render();renderRealized();}
 }
 
 let holdingsSort={key:null,dir:1};
@@ -1266,33 +1307,139 @@ function portfolioValidClose(item,day){
 }
 function portfolioQuote(h){
   const lp=liveOk?livePrices[h.code]:null, p=pricePayload.prices?.[h.code], d=pricePayload.portfolio_daily;
-  if(portfolioInSession()&&lp)return {close:lp.close,prev:lp.prev,source:"即時"};
+  const parts=taipeiNowParts(),day=parts.year+"-"+parts.month+"-"+parts.day;
+  const calendar=portfolioDailyCalendar(day),mins=Number(parts.hour)*60+Number(parts.minute);
   const official=d?.prices?.[h.code];
-  if(portfolioValidClose(official,d?.trade_date))return {close:official.close,prev:null,source:official.source,date:official.market_date};
+  const officialOK=d?.basis==="official_unadjusted_close"&&portfolioValidClose(official,d?.trade_date);
+  const time=lp?.dailyCodeOK&&!lp.dailyDuplicate?portfolioDailyQuoteTime(lp,day):null;
+  if(calendar.state!=="closed"&&portfolioInSession()&&lp){
+    // The original market-value path may show a returned price without a timestamp,
+    // but must label it as unverified; never treat a known stale quote as current.
+    if(time)return {close:lp.close,prev:lp.prev,source:"即時"};
+    if(lp.dailyCodeOK&&!lp.dailyDuplicate&&!Number.isFinite(lp.quoteAt))return {close:lp.close,prev:lp.prev,source:"即時回傳（日期未核）"};
+  }
+  if(officialOK&&d.trade_date===day)return {close:official.close,prev:null,source:official.source,date:official.market_date};
+  if(calendar.state!=="closed"&&mins>=540&&time)return {close:lp.close,prev:lp.prev,source:"即時暫估 "+day+" "+time};
+  if(officialOK)return {close:official.close,prev:null,source:official.source,date:official.market_date};
   if(portfolioValidClose(p,p?.market_date))return {close:p.close,prev:null,source:(p.source||"收盤")+" 備援 "+p.market_date.slice(5)};
-  if(lp)return {close:lp.close,prev:lp.prev,source:"即時備援（日期未核）"};
+  if(lp&&!Number.isFinite(lp.quoteAt))return {close:lp.close,prev:lp.prev,source:"即時備援（日期未核）"};
   return {close:h.fallback,prev:null,source:"備援（日期未核）"};
 }
+function portfolioDailyQuoteTime(q,day,now=Date.now()){
+  if(!q||!Number.isFinite(q.quoteAt)||q.quoteAt>now)return null;
+  const parts=Object.fromEntries(new Intl.DateTimeFormat("en-GB",{
+    timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit",
+    hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"
+  }).formatToParts(new Date(q.quoteAt)).map(p=>[p.type,p.value]));
+  const date=parts.year+"-"+parts.month+"-"+parts.day;
+  if(date!==day||Number(parts.hour)<9)return null;
+  return parts.hour+":"+parts.minute+":"+parts.second;
+}
+// Daily-card only: scheduled exchange closures, transcribed from the official
+// TWSE annual opening/closure tables (checked 2026-12-17).
+// https://www.twse.com.tw/holidaySchedule/holidaySchedule?queryYear=115&response=html
+// https://www.twse.com.tw/holidaySchedule/holidaySchedule?queryYear=116&response=html
+// No missing quote or missing daily payload is evidence of a closure.
+const portfolioDailyClosures={
+  "2026":new Set(["01-01","02-12","02-13","02-15","02-16","02-17","02-18","02-19","02-20","02-27","02-28","04-03","04-04","04-05","04-06","05-01","06-19","09-25","09-28","10-09","10-10","10-25","10-26","12-25"]),
+  "2027":new Set(["01-01","02-02","02-03","02-04","02-05","02-06","02-07","02-08","02-09","02-10","02-28","03-01","04-04","04-05","04-06","04-30","05-01","06-09","09-15","09-28","10-10","10-11","10-25","12-24","12-25","12-31"])
+};
+// Existing verified exceptional closure from scripts/history_integrity.py.
+// https://www.cna.com.tw/news/afe/202610220388.aspx
+const portfolioDailyExceptionalClosures=new Set(["2026-10-23"]);
+function portfolioDailyCalendar(day){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day||""))return {state:"unknown"};
+  const date=new Date(day+"T00:00:00Z");
+  if(!Number.isFinite(+date)||date.toISOString().slice(0,10)!==day)return {state:"unknown"};
+  const table=portfolioDailyClosures[day.slice(0,4)];
+  if(!table)return {state:"unknown"};
+  if(portfolioDailyExceptionalClosures.has(day))return {state:"closed",source:"既有已核實臨時休市紀錄"};
+  if(table.has(day.slice(5)))return {state:"closed",source:"證交所年度開休市表"};
+  if([0,6].includes(date.getUTCDay()))return {state:"closed",source:"例行週末休市"};
+  return {state:"scheduled",source:"證交所年度開休市表"};
+}
+function portfolioDailyPreviousScheduled(day){
+  const t=new Date(day+"T00:00:00Z");
+  for(let n=0;n<370;n++){
+    t.setUTCDate(t.getUTCDate()-1);
+    if(!Number.isFinite(+t))return null;
+    const date=t.toISOString().slice(0,10),state=portfolioDailyCalendar(date).state;
+    if(state==="unknown")return null;
+    if(state==="scheduled")return date;
+  }
+  return null;
+}
+function portfolioDailyCalculate(rows,day,live){
+  let base=0,current=0,covered=0;
+  const d=pricePayload.portfolio_daily?.basis==="official_unadjusted_close"?pricePayload.portfolio_daily:null;
+  const trade=d?.trade_date,previous=d?.previous_date;
+  const missing=[],currentSources=new Map(),previousSources=new Map(),times=[];
+  const valid=(item,date)=>portfolioValidClose(item,date)&&typeof item.source==="string"&&!!item.source.trim();
+  const record=(map,source,code)=>{if(!map.has(source))map.set(source,[]);map.get(source).push(code);};
+  if(live){
+    for(const r of rows){
+      const q=liveOk?livePrices[r.code]:null;
+      const time=q?.dailyCodeOK&&!q.dailyDuplicate?portfolioDailyQuoteTime(q,day):null;
+      const nowOK=!!time&&Number.isFinite(q.close)&&q.close>0;
+      const prevOK=nowOK&&Number.isFinite(q.prev)&&q.prev>0;
+      const why=[];
+      if(nowOK){record(currentSources,"鉅亨網",r.code);times.push([r.code,time]);}
+      else {
+        const reason=!q?"無有效回傳":q.dailyDuplicate?"代號重複":!q.dailyCodeOK?"代號不符":!Number.isFinite(q.quoteAt)?"缺報價時間":!time?"非當日有效報價時間":"價格無效";
+        why.push(day+" 當日報價（"+reason+"）");
+      }
+      if(prevOK)record(previousSources,"鉅亨網供應商前收",r.code);
+      else if(nowOK)why.push("供應商前收未核實");
+      if(why.length){missing.push(r.code+" 缺"+why.join("／"));continue;}
+      base+=r.qty*q.prev;current+=r.qty*q.close;covered++;
+    }
+  }else{
+    for(const r of rows){
+      const now=d?.prices?.[r.code],prev=d?.previous_prices?.[r.code];
+      const why=[];
+      const nowOK=valid(now,trade),prevOK=valid(prev,previous)&&!!trade&&!!previous&&previous<trade;
+      if(nowOK)record(currentSources,now.source.trim(),r.code);else why.push((trade||"日期未核對")+" 本期收盤（價格／來源未核實）");
+      if(prevOK)record(previousSources,prev.source.trim(),r.code);else why.push((previous||"日期未核對")+" 前收（價格／來源未核實）");
+      if(why.length){missing.push(r.code+" 缺"+why.join("／"));continue;}
+      base+=r.qty*prev.close;current+=r.qty*now.close;covered++;
+    }
+  }
+  const complete=rows.length>0&&covered===rows.length&&base>0;
+  return {amount:complete?Math.round(current-base):null,pct:complete?100*(current-base)/base:null,live,covered,total:rows.length,missing,trade:live?day:trade,previous:live?null:previous,currentSources:[...currentSources],previousSources:[...previousSources],times,errors:live?[]:d?.errors||[]};
+}
 function portfolioDailyChange(rows,payload,day){
-  // During the session retain the supplier's live/previous-close pair only
-  // when every holding has it. Outside the session use exact official pairs.
-  let base=0,current=0;
-  if(portfolioInSession()&&liveOk&&rows.length&&rows.every(r=>livePrices[r.code]&&Number.isFinite(r.prev)&&r.prev>0&&r.source==="即時")){
-    for(const r of rows){base+=r.qty*r.prev;current+=r.qty*r.close;}
-    return {amount:Math.round(current-base),pct:100*(current-base)/base,live:true,covered:rows.length,total:rows.length,missing:[]};
+  const calendar=portfolioDailyCalendar(day);
+  const p=taipeiNowParts(),mins=Number(p.hour)*60+Number(p.minute);
+  const formal=portfolioDailyCalculate(rows,day,false);
+  const complete=r=>r.total>0&&r.covered===r.total&&Number.isFinite(r.amount)&&Number.isFinite(r.pct);
+  // A scheduled holiday wins over the clock and even an erroneous same-day live row.
+  // Before opening, use the most recent scheduled completed session as well.
+  if(calendar.state==="closed"||mins<9*60){
+    const target=portfolioDailyPreviousScheduled(day);
+    const note=calendar.state==="closed"?day+" 休市（"+calendar.source+"）":day+" 尚未開盤";
+    if(target&&formal.trade===target)return {...formal,calendarNote:note};
+    return {...formal,amount:null,pct:null,covered:0,trade:target,previous:null,currentSources:[],previousSources:[],
+      missing:rows.map(r=>r.code+" 缺"+(target||"最近交易日（日期待核對）")+" 正式收盤配對"),
+      calendarNote:note+"；最近應有交易日："+(target||"待核對")+"；封存行情日期："+(formal.trade||"無")};
   }
-  const d=pricePayload.portfolio_daily?.basis==="official_unadjusted_close"?pricePayload.portfolio_daily:null, trade=d?.trade_date, previous=d?.previous_date;
-  const missing=[],sources=new Set();let covered=0;
-  for(const r of rows){
-    const now=d?.prices?.[r.code],prev=d?.previous_prices?.[r.code];
-    const why=[];
-    if(!portfolioValidClose(now,trade))why.push("當日收盤");
-    if(!portfolioValidClose(prev,previous)||!trade||!previous||previous>=trade)why.push("前一交易日收盤");
-    if(why.length){missing.push(r.code+" 缺"+why.join("／"));continue;}
-    base+=r.qty*prev.close;current+=r.qty*now.close;covered++;
-    sources.add(now.source);sources.add(prev.source);
-  }
-  return {amount:base>0?Math.round(current-base):null,pct:base>0?100*(current-base)/base:null,live:false,covered,total:rows.length,missing,trade,previous,sources:[...sources],errors:d?.errors||[]};
+  // Even today's payload is only a candidate until every required close pair
+  // passes the existing official, exact-date and source checks.
+  if(mins>=13*60+30&&formal.trade===day&&complete(formal))return formal;
+  const estimate=portfolioDailyCalculate(rows,day,true);
+  const officialMissing=mins>=13*60+30?(formal.trade===day?formal.missing:rows.map(r=>r.code+" 缺"+day+" 正式收盤配對")):[];
+  return {...estimate,officialMissing,calendarNote:calendar.state==="unknown"?"交易日曆未涵蓋本日；不可由缺報價判定休市":null};
+}
+function portfolioDailyDisplay(daily){
+  const complete=daily.total>0&&daily.covered===daily.total&&Number.isFinite(daily.amount);
+  const describe=groups=>groups.length?groups.map(([source,codes])=>source+"（"+(codes.length===daily.total?"全"+daily.total+"檔":codes.join("、"))+"）").join("；"):"無已核實來源";
+  const label=(daily.live?"當日變動（盤中暫估）":complete?"最近交易日變動（正式收盤）":"最近交易日變動（收盤待核實）")+(complete?"":"・資料不足");
+  const timeGroups=new Map();
+  for(const [code,time] of daily.times||[]){if(!timeGroups.has(time))timeGroups.set(time,[]);timeGroups.get(time).push(code);}
+  const quoteTimes=timeGroups.size?describe([...timeGroups]):"無已核實報價時間";
+  const lines=daily.live?["報價日期（台北）："+daily.trade,"來源："+describe(daily.currentSources),"報價時間："+quoteTimes,"前收："+describe(daily.previousSources)+"（交易日期未獨立核對）"]:
+    ["本期收盤："+(daily.trade||"日期未核對")+"｜"+describe(daily.currentSources),"前收："+(daily.previous||"日期未核對")+"｜"+describe(daily.previousSources)];
+  return {label,amount:complete?daily.amount:null,pct:complete?daily.pct:null,
+    hint:[...(daily.calendarNote?[daily.calendarNote]:[]),...lines,daily.covered+"/"+daily.total+" 檔完整"+(daily.live?"｜暫估，非正式收盤":"｜未還原收盤價"),...daily.missing,...(daily.officialMissing?.length?["正式收盤尚未齊全：",...daily.officialMissing]:[])].join("\n")};
 }
 async function loadPortfolioHistory(){
   if(portfolioHistory)return;
@@ -1365,18 +1512,26 @@ function renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,t
   pair("portfolioRealized",REALIZED_TOTAL,soldCost?100*REALIZED_TOTAL/soldCost:null);
   pair("totalPnl",totalPnl,totalReturn);
   const daily=portfolioDailyChange(rows,portfolioHistory,portfolioDay());
-  $("portfolioDailyLabel").textContent=daily.live?"當日變動":daily.covered<daily.total?"最近交易日變動（部分）":"最近交易日變動";
-  pair("portfolioDaily",daily.amount,daily.pct);
+  const display=portfolioDailyDisplay(daily);
+  $("portfolioDailyLabel").textContent=display.label;
+  pair("portfolioDaily",display.amount,display.pct);
   const hint=$("portfolioDailyHint");
-  const dates=daily.trade&&daily.previous?daily.previous.slice(5)+" → "+daily.trade.slice(5):"交易日期待核對";
-  hint.textContent=daily.live?"盤中報價／來源前收":dates+"｜"+daily.covered+"/"+daily.total+" 檔"+(daily.missing.length?"；"+daily.missing.join("、"):"；官方收盤價（未還原）");
-  hint.title=[...(daily.sources||[]),...(daily.errors||[])].join("\n");
-  const allLive=portfolioInSession()&&liveOk&&rows.every(r=>r.source==="即時");
+  hint.style.whiteSpace="pre-line";
+  hint.style.overflowWrap="anywhere";
+  hint.textContent=display.hint;
+  hint.title=(daily.errors||[]).join("\n");
+  const liveNote=portfolioLiveMarketNote(rows);
   const closeDay=pricePayload.portfolio_daily?.trade_date;
   const allOfficial=closeDay&&rows.every(r=>r.quoteDate===closeDay);
-  $("sourceNote").textContent=allLive&&liveUpdatedAt?"盤中報價 "+liveUpdatedAt.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei",hour:"2-digit",minute:"2-digit"}):allOfficial?"官方收盤 "+closeDay.slice(5):"市值含備援／不同日期價格";
+  $("sourceNote").textContent=liveNote|| (allOfficial?"官方收盤 "+closeDay.slice(5):"市值含備援／不同日期價格");
 }
 
+function portfolioLiveMarketNote(rows){
+  if(!rows.length||!rows.every(r=>r.source==="即時"||r.source.startsWith("即時暫估 ")||r.source==="即時回傳（日期未核）"))return null;
+  const undated=rows.some(r=>r.source==="即時回傳（日期未核）");
+  const fetched=liveUpdatedAt?liveUpdatedAt.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei"}):"未核對";
+  return "鉅亨網 "+(undated?"回傳價格（部分日期未核）":portfolioInSession()?"盤中報價":"當日暫估")+"｜抓取 "+fetched;
+}
 function render(){
   const rows=holdings.map(h=>{
     const quote=portfolioQuote(h);
@@ -1405,8 +1560,9 @@ function render(){
   const actualAssets=marketValue+CASH;
   const restoredAssets=actualAssets+PRIVATE_NET;
   const officialDay=pricePayload.portfolio_daily?.trade_date;
-  if(portfolioInSession()&&liveOk&&liveUpdatedAt&&rows.every(r=>r.source==="即時")){
-    $("marketDate").textContent="盤中報價："+liveUpdatedAt.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei"});
+  const liveNote=portfolioLiveMarketNote(rows);
+  if(liveNote){
+    $("marketDate").textContent=liveNote;
   }else if(officialDay&&rows.every(r=>r.quoteDate===officialDay)){
     $("marketDate").textContent="官方收盤："+officialDay;
   }else{
@@ -4901,12 +5057,12 @@ function renderRealized(){
   }).join("");
 }
 renderRealized();
-$("refreshBtn").onclick=async()=>{await loadClosingFallback();await loadRealtime();};
+$("refreshBtn").onclick=async()=>{await Promise.all([loadClosingFallback(),loadRealtime()]);};
 $("csvBtn").onclick=()=>{const rows=[["排名","代號","名稱","已賣股數","平均成本價","平均賣出價","最新價格","價格來源","已實現損益","報酬率"],...realized.map((r,i)=>{const lp=livePrices[r.code],p=pricePayload.prices?.[r.code],px=Number(lp?.close??p?.close);return [i+1,r.code,r.name,r.qty,r.buy,r.sell,Number.isFinite(px)?px:"",lp?"即時":(p?.source?"收盤":""),r.pnl,r.ret+"%"]})],csv="\ufeff"+rows.map(x=>x.join(",")).join("\n"),a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));a.download="Pstock-realized.csv";a.click();URL.revokeObjectURL(a.href)};
 bindHoldingsSort();
 bindTradeDetail();
 bindPortfolioPrivacy();
-loadClosingFallback().then(loadRealtime).then(loadPortfolioHistory);
+Promise.all([loadClosingFallback(),loadRealtime()]).then(loadPortfolioHistory);
 if(new URLSearchParams(location.search).has("stock")) document.querySelector('[data-tab="trend"]').click();
 </script>
 </body>
