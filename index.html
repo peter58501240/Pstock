@@ -14,6 +14,11 @@
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC","Microsoft JhengHei",sans-serif}
 .wrap{max-width:1180px;margin:auto;padding:18px 12px 48px}.top{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}.top h1{margin:0;font-size:26px}.sub{margin-top:6px;color:var(--muted);font-size:13px}
 .badges{display:flex;gap:7px;flex-wrap:wrap}.badge{background:#111827;color:#fff;border-radius:999px;padding:7px 10px;font-size:12px;white-space:nowrap}.badge.live{background:#065f46}
+button.badge.live{border:0;cursor:pointer;font:inherit;font-size:12px}
+button.badge.live:focus-visible{outline:2px solid #065f46;outline-offset:3px}
+button.badge.live:disabled{cursor:wait;opacity:.75}
+.quote-refresh-status{font-size:12px;color:#92400e;align-self:center}
+.quote-refresh-status:empty{display:none}
 .tabs{display:flex;gap:8px;overflow:auto;margin:17px 0 13px}.tab{border:1px solid var(--line);background:#fff;border-radius:11px;padding:9px 13px;font-weight:800;cursor:pointer;white-space:nowrap}.tab.active{background:#111827;color:white;border-color:#111827}
 .section{display:none}.section.active{display:block}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:10px}.card{background:var(--card);border:1px solid #edf0f4;border-radius:16px;padding:15px;box-shadow:var(--shadow)}
 .label{font-size:12px;color:var(--muted)}.value{font-size:23px;font-weight:900;margin-top:5px}.hint{font-size:11px;color:var(--muted);margin-top:4px}.red{color:var(--red)!important}.green{color:var(--green)!important}.blue{color:var(--blue)!important}
@@ -189,7 +194,7 @@
 <div class="wrap" id="pstockDashboard">
   <div class="top">
     <div><h1>📊 Pstock 台股投資儀表板</h1></div>
-    <div class="badges"><span class="badge live">● 開啟即更新</span><span class="badge" id="marketDate">最後更新：--</span></div>
+    <div class="badges"><button class="badge live" id="homeRefreshBtn" type="button" aria-label="更新股價">↻ 更新股價</button><span class="badge" id="marketDate">最後更新：--</span><span class="quote-refresh-status" id="quoteRefreshStatus" role="status" aria-live="polite"></span></div>
   </div>
 
   <div class="tabs">
@@ -5070,13 +5075,36 @@ function renderRealized(){
     return '<tr><td><span class="rank '+(i<3?"top":"")+'">'+(i+1)+'</span><button class="stock-detail-link" type="button" data-trade-detail="'+r.code+'" aria-haspopup="dialog"><span class="name">'+r.name+'</span><span class="code">'+r.code+'</span><span class="detail-chevron" aria-hidden="true">›</span></button></td><td>'+nf.format(r.qty)+'</td><td>'+r.buy.toFixed(2)+'</td><td>'+r.sell.toFixed(2)+'</td><td><b>'+pxText+'</b><div class="code">'+source+'</div></td><td><span class="pill '+cls(r.pnl)+'">'+sign(r.pnl)+'</span></td><td class="'+cls(r.ret)+'"><b>'+pct(r.ret)+'</b></td></tr>';
   }).join("");
 }
+// Both manual buttons and automatic opening use the same quote requests.
+let quoteRefreshPending=null;
+function refreshPortfolioQuotes(){
+  if(quoteRefreshPending)return quoteRefreshPending;
+  const buttons=[$("homeRefreshBtn"),$("refreshBtn")];
+  const status=$("quoteRefreshStatus"), before=lastQuoteRefreshAt;
+  status.textContent="";
+  for(const button of buttons){button.disabled=true;button.setAttribute("aria-busy","true");button.textContent="更新中…";}
+  quoteRefreshPending=Promise.resolve().then(async()=>{
+    await Promise.allSettled([loadClosingFallback(),loadRealtime()]);
+    if(lastQuoteRefreshAt===before){
+      status.textContent="更新失敗";
+    }else{
+      const daily=portfolioDailyChange(holdings,portfolioHistory,portfolioDay());
+      status.textContent=daily.total>0&&daily.covered===daily.total&&Number.isFinite(daily.amount)?"":"行情未齊";
+    }
+  }).catch(()=>{status.textContent="更新失敗";}).finally(()=>{
+    for(const button of buttons){button.disabled=false;button.removeAttribute("aria-busy");button.textContent=button.id==="homeRefreshBtn"?"↻ 更新股價":"更新股價";}
+    quoteRefreshPending=null;
+  });
+  return quoteRefreshPending;
+}
 renderRealized();
-$("refreshBtn").onclick=async()=>{await Promise.all([loadClosingFallback(),loadRealtime()]);};
+$("homeRefreshBtn").onclick=refreshPortfolioQuotes;
+$("refreshBtn").onclick=refreshPortfolioQuotes;
 $("csvBtn").onclick=()=>{const rows=[["排名","代號","名稱","已賣股數","平均成本價","平均賣出價","最新價格","價格來源","已實現損益","報酬率"],...realized.map((r,i)=>{const lp=livePrices[r.code],p=pricePayload.prices?.[r.code],px=Number(lp?.close??p?.close);return [i+1,r.code,r.name,r.qty,r.buy,r.sell,Number.isFinite(px)?px:"",lp?"即時":(p?.source?"收盤":""),r.pnl,r.ret+"%"]})],csv="\ufeff"+rows.map(x=>x.join(",")).join("\n"),a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));a.download="Pstock-realized.csv";a.click();URL.revokeObjectURL(a.href)};
 bindHoldingsSort();
 bindTradeDetail();
 bindPortfolioPrivacy();
-Promise.all([loadClosingFallback(),loadRealtime()]).then(loadPortfolioHistory);
+refreshPortfolioQuotes().then(loadPortfolioHistory);
 if(new URLSearchParams(location.search).has("stock")) document.querySelector('[data-tab="trend"]').click();
 </script>
 </body>

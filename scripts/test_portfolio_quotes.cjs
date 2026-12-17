@@ -83,3 +83,23 @@ test('complete live card stays concise even when formal data missing',()=>{
   const ui=f.portfolioDailyDisplay(f.portfolioDailyChange(holdings,null,day));
   assert.equal(ui.label,'當日變動');assert.equal(ui.hint,'12/16 13:30｜鉅亨網');assert.equal(ui.amount,6500);assert.doesNotMatch(ui.hint,/缺|暫估/);
 });
+
+test('home and inventory refresh share both quote requests and report outcomes', async()=>{await (async(html,assert)=>{
+  const source=html.slice(html.indexOf('let quoteRefreshPending=null;'),html.indexOf('renderRealized();\n$("homeRefreshBtn").onclick='));
+  const makeButton=id=>({id,disabled:false,textContent:"",attrs:{},setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}});
+  const home=makeButton('homeRefreshBtn'), inventory=makeButton('refreshBtn'),status={textContent:""};
+  const nodes={homeRefreshBtn:home,refreshBtn:inventory,quoteRefreshStatus:status};
+  const build=new Function('$', 'let lastQuoteRefreshAt=null,holdings=[{code:"00935"}],portfolioHistory=null,mode="complete",calls=[0,0];let gate=null;'+
+    'function portfolioDay(){return "2026-12-17"} function portfolioDailyChange(){return {total:1,covered:mode==="complete"?1:0,amount:mode==="complete"?100:null}} '+
+    'async function loadClosingFallback(){calls[0]++;if(gate)await gate;if(mode!=="fail")lastQuoteRefreshAt=new Date()} '+
+    'async function loadRealtime(){calls[1]++;if(gate)await gate;} '+source+
+    'return {refreshPortfolioQuotes,calls,setMode(v){mode=v},setGate(v){gate=v}};');
+  const f=build(id=>nodes[id]);
+  let release;f.setGate(new Promise(resolve=>{release=resolve}));
+  const a=f.refreshPortfolioQuotes(),b=f.refreshPortfolioQuotes();assert.equal(a,b);
+  assert.equal(home.disabled,true);assert.equal(inventory.disabled,true);assert.equal(home.textContent,"更新中…");
+  await Promise.resolve();assert.deepEqual(f.calls,[1,1]);release();await a;
+  assert.equal(status.textContent,"");assert.equal(home.disabled,false);assert.equal(home.textContent,"↻ 更新股價");assert.equal(inventory.textContent,"更新股價");
+  f.setGate(null);f.setMode("partial");await f.refreshPortfolioQuotes();assert.equal(status.textContent,"行情未齊");
+  f.setMode("fail");await f.refreshPortfolioQuotes();assert.equal(status.textContent,"更新失敗");assert.deepEqual(f.calls,[3,3]);
+})(html,assert);});
