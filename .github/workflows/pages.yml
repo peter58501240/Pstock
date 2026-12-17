@@ -61,6 +61,8 @@ jobs:
           python scripts/trade_quality.py
           python scripts/run_screener.py --self-test
           python -m unittest discover -s scripts -p test_staged_retest.py
+          python -m unittest discover -s scripts -p test_portfolio_quotes.py
+          node --test scripts/test_portfolio_quotes.cjs
           python -c 'import re,pathlib; [pathlib.Path("/tmp/"+p.stem+".js").write_text(re.findall(r"<script[^>]*>(.*?)</script>",p.read_text(encoding="utf-8"),re.S)[-1],encoding="utf-8") for p in [pathlib.Path("index.html"),pathlib.Path("screener.html"),pathlib.Path("screener-legacy.html"),pathlib.Path("opportunities.html")]]'
           node --check /tmp/index.js
           node --check /tmp/screener.js
@@ -87,9 +89,25 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Restore verified portfolio close cache
+        if: ${{ !contains(github.event.head_commit.message, '[skip-market-fetch]') }}
+        uses: actions/cache/restore@v4
+        with:
+          path: data/portfolio_close_cache.json
+          key: pstock-portfolio-close-v1-${{ github.run_id }}
+          restore-keys: |
+            pstock-portfolio-close-v1-
+
       - name: Fetch latest Taiwan closing prices
         if: ${{ !contains(github.event.head_commit.message, '[skip-market-fetch]') }}
         run: python scripts/update_prices.py
+
+      - name: Save verified portfolio close cache
+        if: ${{ success() && !contains(github.event.head_commit.message, '[skip-market-fetch]') }}
+        uses: actions/cache/save@v4
+        with:
+          path: data/portfolio_close_cache.json
+          key: pstock-portfolio-close-v1-${{ github.run_id }}
 
       - name: Fetch historical OHLCV for trendline analysis
         if: ${{ !contains(github.event.head_commit.message, '[skip-market-fetch]') }}

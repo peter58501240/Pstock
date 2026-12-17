@@ -1,7 +1,7 @@
 """Offline tests of official closing pairs and exact-date fallback."""
 import unittest
 from urllib.parse import urlparse, parse_qs
-from portfolio_quotes import build_daily, collect_day, daily_rows, previous_session
+from portfolio_quotes import BASIS, build_daily, collect_day, daily_rows, merge_cache, previous_session
 
 DAY, PREV = "2026-12-16", "2026-12-15"
 SYMBOLS = {"00935", "3491", "5347", "6147"}
@@ -65,6 +65,48 @@ class PortfolioTests(unittest.TestCase):
         self.assertIsNone(d["previous_date"])
         self.assertEqual(d["previous_prices"],{})
         self.assertTrue(d["errors"])
+
+    def test_cached_exact_prior_closes_survive_tpex_timeout(self):
+        import json
+        from pathlib import Path
+        seed = json.loads((Path(__file__).resolve().parents[1] / "data/portfolio_close_seed.json").read_text(encoding="utf-8"))
+        cache = {}
+        codes = {"00935", "2030", "3481", "3491", "4919", "5347", "5471", "6147", "6442", "6706"}
+        merge_cache(cache, seed, codes)
+        today = "2026-12-17"
+        fresh = dict(cache[today])
+        # Reproduce run #207: current official quotes work; prior endpoints time out.
+        def timeout(url):
+            raise TimeoutError(url)
+        d = build_daily(fresh, codes, today, timeout, cache)
+        self.assertEqual(d["previous_date"], DAY)
+        self.assertEqual(set(d["prices"]), codes)
+        self.assertEqual(set(d["previous_prices"]), codes)
+        self.assertEqual([d["previous_prices"][c]["close"] for c in ("3491", "5347", "6147")], [1470, 111.5, 129.5])
+        qty = dict(zip(("00935", "2030", "3481", "3491", "4919", "5347", "5471", "6147", "6442", "6706"), (550,1000,1000,10,300,200,320,200,10,300)))
+        before = sum(qty[c]*d["previous_prices"][c]["close"] for c in codes)
+        after = sum(qty[c]*d["prices"][c]["close"] for c in codes)
+        self.assertAlmostEqual(before, 219437.5)
+        self.assertAlmostEqual(after, 228423.0)
+        self.assertEqual(d["errors"], [])
+        self.assertEqual(cache[DAY]["3491"]["source"], "TPEx official DailyClose")
+
+    def test_cache_wrong_date_and_nonofficial_rejected(self):
+        cache = {}
+        merge_cache(cache, {"basis": BASIS, "days": {DAY: {
+            "3491": {"close": 1470, "market_date": PREV, "source": "TPEx official DailyClose"},
+            "5347": {"close": 111.5, "market_date": DAY, "source": "Yahoo"},
+            "6147": {"close": 129.5, "market_date": DAY, "source": "TPEx official DailyClose"}}}}, SYMBOLS)
+        self.assertEqual(set(cache[DAY]), {"6147"})
+        prices, _ = collect_day(DAY, SYMBOLS, fixture, cache=cache)
+        self.assertEqual(set(prices), SYMBOLS)
+        self.assertEqual(prices["3491"]["close"], 1470)
+
+    def test_fresh_official_supersedes_same_day_cache(self):
+        cache = {DAY: {"3491": {"close": 1400, "market_date": DAY, "source": "TPEx official DailyClose"}}}
+        fresh = {"3491": {"close": 1470, "market_date": DAY, "source": "TPEx official DailyClose"}}
+        prices, _ = collect_day(DAY, {"3491"}, fixture, fresh, cache)
+        self.assertEqual(prices["3491"]["close"], 1470)
 
     def test_calendar_weekend_and_disagreement(self):
         def monday(url):

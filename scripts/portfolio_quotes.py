@@ -113,11 +113,43 @@ def previous_session(day, get):
     return previous[0]
 
 
-def collect_day(day, symbols, get, initial=None):
+OFFICIAL_SOURCES = {"TWSE", "TPEx", "TPEx official DailyClose", "TWSE MI_INDEX JSON", "TPEx DailyClose JSON", "TPEx regular-lot JSON (close only)"}
+BASIS = "official_unadjusted_close"
+
+
+def cache_rows(day, symbols, rows):
+    """Only exact symbol/date, positive, official unadjusted closes are reusable."""
+    if not day or iso_day(day) != day or not isinstance(rows, dict):
+        return {}
+    return {code: {**item, "close": positive(item["close"])}
+            for code, item in rows.items()
+            if code in symbols and isinstance(item, dict) and item.get("market_date") == day
+            and item.get("source") in OFFICIAL_SOURCES and positive(item.get("close")) is not None}
+
+
+def merge_cache(cache, payload, symbols):
+    """Import previously verified daily pairs or a saved cache, never generic history."""
+    if not isinstance(payload, dict) or payload.get("basis") != BASIS:
+        return
+    days = payload.get("days")
+    if isinstance(days, dict):
+        entries = days.items()
+    else:
+        entries = [(payload.get("trade_date"), payload.get("prices")),
+                   (payload.get("previous_date"), payload.get("previous_prices"))]
+    for day, rows in entries:
+        valid = cache_rows(day, symbols, rows)
+        if valid:
+            cache.setdefault(day, {}).update(valid)
+
+
+def collect_day(day, symbols, get, initial=None, cache=None):
     """Fill symbol+date gaps with official JSON, never stale prices or volume."""
     # Only accept old source rows with response-confirmed dates. The legacy
     # MI_INDEX helper labels rows with its request date, so re-query it here.
     out = {code: item for code, item in (initial or {}).items() if code in symbols and item.get("market_date") == day and positive(item.get("close")) is not None and item.get("source") in {"TWSE", "TPEx", "TPEx official DailyClose"}}
+    for code, item in cache_rows(day, symbols, (cache or {}).get(day)).items():
+        out.setdefault(code, item)
     errors = []
     roc = str(int(day[:4])-1911) + day[4:].replace("-", "/")
     urls = [
@@ -139,13 +171,17 @@ def collect_day(day, symbols, get, initial=None):
     return out, errors
 
 
-def build_daily(merged, symbols, expected, get):
-    current, errors = collect_day(expected, symbols, get, merged)
+def build_daily(merged, symbols, expected, get, cache=None):
+    cache = {} if cache is None else cache
+    current, errors = collect_day(expected, symbols, get, merged, cache)
     day = expected if current else max((v.get("market_date") for v in merged.values() if iso_day(v.get("market_date")) and v["market_date"] <= expected), default=None)
+    if not current:
+        cached_day = max((d for d, rows in cache.items() if iso_day(d) == d and d <= expected and cache_rows(d, symbols, rows)), default=None)
+        day = max((d for d in (day, cached_day) if d), default=None)
     if day == expected and not current:
         day = None
     if day and day != expected:
-        current, extra = collect_day(day, symbols, get, merged)
+        current, extra = collect_day(day, symbols, get, merged, cache)
         errors.extend(extra)
         if not current:
             day = None
@@ -156,7 +192,7 @@ def build_daily(merged, symbols, expected, get):
             # closes, there cannot be an intervening market session. Otherwise
             # use the two official monthly histories (weekends/closures/gaps).
             adjacent = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-            prior, extra = collect_day(adjacent, symbols, get)
+            prior, extra = collect_day(adjacent, symbols, get, cache=cache)
             if prior:
                 previous = adjacent
                 errors.extend(extra)
@@ -165,11 +201,13 @@ def build_daily(merged, symbols, expected, get):
                 if previous == adjacent:
                     errors.extend(extra)
                 else:
-                    prior, extra = collect_day(previous, symbols, get)
+                    prior, extra = collect_day(previous, symbols, get, cache=cache)
                     errors.extend(extra)
         except Exception as exc:
             errors.append(f"前一交易日未驗證: {exc}")
     for code, item in current.items():
         if item["market_date"] >= (merged.get(code, {}).get("market_date") or ""):
             merged[code] = item
-    return {"trade_date": day, "previous_date": previous, "expected_date": expected, "prices": current, "previous_prices": prior, "errors": errors, "basis": "official_unadjusted_close"}
+    result = {"trade_date": day, "previous_date": previous, "expected_date": expected, "prices": current, "previous_prices": prior, "errors": errors, "basis": BASIS}
+    merge_cache(cache, result, symbols)
+    return result

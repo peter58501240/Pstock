@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.request import Request, urlopen
 from run_screener import fetch_twse_recent, fetch_tpex_recent, latest_closed_weekday
-from portfolio_quotes import build_daily
+from portfolio_quotes import BASIS, build_daily, merge_cache
 
 SYMBOLS = {
     # Current holdings
@@ -148,6 +148,27 @@ def fetch_tpex():
         }
     return out
 
+def load_portfolio_cache(path):
+    cache = {}
+    seed = Path("data/portfolio_close_seed.json")
+    for candidate in (seed, path):
+        try:
+            merge_cache(cache, json.loads(candidate.read_text(encoding="utf-8")), SYMBOLS)
+        except (OSError, ValueError) as exc:
+            print(f"Portfolio cache {candidate}: {exc}")
+    # Actions cache can be evicted. Recover the previous published, date-keyed cache
+    # (or its last official pair) without using adjusted history or generic quotes.
+    if not path.exists():
+        base = "https://peter58501240.github.io/Pstock/data/"
+        for name in ("portfolio_close_cache.json", "prices.json"):
+            try:
+                payload = json.loads(get_text(base + name, timeout=8))
+                merge_cache(cache, payload.get("portfolio_daily", payload), SYMBOLS)
+            except Exception as exc:
+                print(f"Portfolio published cache {name}: {exc}")
+    return cache
+
+
 def main():
     merged = {}
     errors = []
@@ -178,7 +199,13 @@ def main():
     merged.update(otc)
 
     # Independent portfolio-only official pairs; keep chart and screener prices unchanged.
-    daily = build_daily(merged, SYMBOLS, expected, lambda url: json.loads(get_text(url, timeout=12)))
+    cache_path = Path("data/portfolio_close_cache.json")
+    cache = load_portfolio_cache(cache_path)
+    daily = build_daily(merged, SYMBOLS, expected, lambda url: json.loads(get_text(url, timeout=12)), cache)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"basis": BASIS, "days": cache}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(cache_path)
     now = datetime.now(TZ)
     found_dates = sorted({
         v.get("market_date") for v in merged.values() if v.get("market_date")

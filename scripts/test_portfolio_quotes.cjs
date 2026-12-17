@@ -42,7 +42,7 @@ test('live missing timestamp must not use static fallback',()=>{
 test('formal 2330 close uses exact prior date and separate sources',()=>{
   const d={trade_date:day,previous_date:prev,basis:'official_unadjusted_close',prices:{'2330':{...pair(2020,day),source:'TWSE MI_INDEX JSON'}},previous_prices:{'2330':{...pair(2000,prev),source:'TWSE'}}};
   const f=boot({portfolio_daily:d,prices:{}},false,{},()=>({weekday:'Wed',hour:16,minute:0}),()=>false);
-  const r=f.portfolioDailyChange([{code:'2330',qty:1}],null,day);const ui=f.portfolioDailyDisplay(r);assert.equal(r.amount,20);assert.equal(r.pct,1);assert.match(ui.hint,/2026-12-16.*TWSE MI_INDEX JSON/);assert.match(ui.hint,/2026-12-15.*TWSE/);
+  const r=f.portfolioDailyChange([{code:'2330',qty:1}],null,day);const ui=f.portfolioDailyDisplay(r);assert.equal(r.amount,20);assert.equal(r.pct,1);assert.equal(ui.hint,"12/15 → 12/16｜官方收盤");assert.match(ui.details,/2026-12-16.*TWSE MI_INDEX JSON/);assert.match(ui.details,/2026-12-15.*TWSE/);
 });
 
 // V3: freeze quote times to the historical fixture, not actual market values.
@@ -61,7 +61,7 @@ test('weekday holiday uses complete prior formal pair both morning and afternoon
     for(const q of Object.values(d.prices))q.market_date=d.trade_date;
     for(const q of Object.values(d.previous_prices))q.market_date=d.previous_date;
     const f=boot({portfolio_daily:d,prices:{}},false,{},()=>({weekday:'Fri',hour,minute:0}),()=>hour<13);
-    const r=f.portfolioDailyChange(holdings,null,'2026-12-25');assert.equal(r.live,false);assert.equal(r.amount,1154);assert.match(f.portfolioDailyDisplay(r).hint,/2026-12-25 休市/);
+    const r=f.portfolioDailyChange(holdings,null,'2026-12-25');assert.equal(r.live,false);assert.equal(r.amount,1154);assert.match(f.portfolioDailyDisplay(r).details,/2026-12-25 休市/);
   }
 });
 test('holiday rejects older-than-latest scheduled snapshot',()=>{
@@ -74,4 +74,12 @@ test('same-day partial close preserves full live estimate then switches when com
   const f=boot({portfolio_daily:d,prices:{}},true,{'00935':{close:100,prev:90,...meta},'3491':{close:1600,prev:1500,...meta}},()=>({weekday:'Wed',hour:16,minute:0}),()=>false);
   let r=f.portfolioDailyChange(holdings,null,day);assert.equal(r.live,true);assert.equal(r.amount,6500);assert.match(r.officialMissing[0],/00935 缺2026-12-16 本期收盤/);
   d.prices['00935']=saved;r=f.portfolioDailyChange(holdings,null,day);assert.equal(r.live,false);assert.equal(r.amount,1154);
+});
+
+test('complete live card stays concise even when formal data missing',()=>{
+  const {d}=setup();delete d.previous_prices['00935'];
+  const meta={quoteAt:Date.parse(day+'T13:30:00+08:00'),dailyCodeOK:true};
+  const f=boot({portfolio_daily:d,prices:{}},true,{'00935':{close:100,prev:90,...meta},'3491':{close:1600,prev:1500,...meta}},()=>({weekday:'Wed',hour:21,minute:0}),()=>false);
+  const ui=f.portfolioDailyDisplay(f.portfolioDailyChange(holdings,null,day));
+  assert.equal(ui.label,'當日變動');assert.equal(ui.hint,'12/16 13:30｜鉅亨網');assert.equal(ui.amount,6500);assert.doesNotMatch(ui.hint,/缺|暫估/);
 });

@@ -1432,14 +1432,21 @@ function portfolioDailyChange(rows,payload,day){
 function portfolioDailyDisplay(daily){
   const complete=daily.total>0&&daily.covered===daily.total&&Number.isFinite(daily.amount);
   const describe=groups=>groups.length?groups.map(([source,codes])=>source+"（"+(codes.length===daily.total?"全"+daily.total+"檔":codes.join("、"))+"）").join("；"):"無已核實來源";
-  const label=(daily.live?"當日變動（盤中暫估）":complete?"最近交易日變動（正式收盤）":"最近交易日變動（收盤待核實）")+(complete?"":"・資料不足");
+  const label=daily.calendarNote&&!daily.live?"最近交易日變動":"當日變動";
   const timeGroups=new Map();
   for(const [code,time] of daily.times||[]){if(!timeGroups.has(time))timeGroups.set(time,[]);timeGroups.get(time).push(code);}
   const quoteTimes=timeGroups.size?describe([...timeGroups]):"無已核實報價時間";
   const lines=daily.live?["報價日期（台北）："+daily.trade,"來源："+describe(daily.currentSources),"報價時間："+quoteTimes,"前收："+describe(daily.previousSources)+"（交易日期未獨立核對）"]:
     ["本期收盤："+(daily.trade||"日期未核對")+"｜"+describe(daily.currentSources),"前收："+(daily.previous||"日期未核對")+"｜"+describe(daily.previousSources)];
-  return {label,amount:complete?daily.amount:null,pct:complete?daily.pct:null,
-    hint:[...(daily.calendarNote?[daily.calendarNote]:[]),...lines,daily.covered+"/"+daily.total+" 檔完整"+(daily.live?"｜暫估，非正式收盤":"｜未還原收盤價"),...daily.missing,...(daily.officialMissing?.length?["正式收盤尚未齊全：",...daily.officialMissing]:[])].join("\n")};
+  const shortDate=d=>d?d.slice(5).replace("-","/"):"日期待核";
+  const dates=daily.live?shortDate(daily.trade):shortDate(daily.previous)+" → "+shortDate(daily.trade);
+  const times=[...new Set((daily.times||[]).map(([,time])=>time.slice(0,5)))].sort();
+  const time=times.length?" "+times[0]+(times.length>1?"–"+times.at(-1):""):"";
+  const codes=[...new Set(daily.missing.map(x=>x.split(" ")[0]))];
+  const hint=complete?dates+(daily.live?time+"｜鉅亨網":"｜官方收盤"):
+    "資料不足 "+daily.covered+"/"+daily.total+" 檔"+(codes.length?"："+codes.join("、"):"");
+  const details=[...(daily.calendarNote?[daily.calendarNote]:[]),...lines,daily.covered+"/"+daily.total+" 檔完整",...daily.missing,...(daily.officialMissing||[]),...(daily.errors||[])].join("\n");
+  return {label,amount:complete?daily.amount:null,pct:complete?daily.pct:null,hint,details};
 }
 async function loadPortfolioHistory(){
   if(portfolioHistory)return;
@@ -1519,7 +1526,7 @@ function renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,t
   hint.style.whiteSpace="pre-line";
   hint.style.overflowWrap="anywhere";
   hint.textContent=display.hint;
-  hint.title=(daily.errors||[]).join("\n");
+  hint.title=display.details;
   const liveNote=portfolioLiveMarketNote(rows);
   const closeDay=pricePayload.portfolio_daily?.trade_date;
   const allOfficial=closeDay&&rows.every(r=>r.quoteDate===closeDay);
