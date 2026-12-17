@@ -188,8 +188,8 @@
 <body>
 <div class="wrap" id="pstockDashboard">
   <div class="top">
-    <div><h1>📊 Pstock 台股投資儀表板</h1><div class="sub">開啟或重新整理時更新最新股價｜台股紅漲綠跌｜庫存、已實現損益、現金與費用</div></div>
-    <div class="badges"><span class="badge live">● 開啟即更新</span><span class="badge" id="marketDate">股價資料：讀取中</span></div>
+    <div><h1>📊 Pstock 台股投資儀表板</h1></div>
+    <div class="badges"><span class="badge live">● 開啟即更新</span><span class="badge" id="marketDate">最後更新：--</span></div>
   </div>
 
   <div class="tabs">
@@ -205,10 +205,10 @@
 
   <section id="overview" class="section active">
     
-<div class="portfolio-overview" id="portfolioHero">
+<div class="portfolio-overview ph-private" id="portfolioHero">
       <div class="ph-head">
-        <div class="ph-head-left"><div class="title">投資總覽</div><small>金額：新台幣</small></div>
-        <div class="ph-head-right"><span id="sourceNote">行情讀取中</span><button type="button" class="ph-eye" id="portfolioPrivacy" aria-label="隱藏總覽金額" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/><path id="portfolioEyeSlash" d="M3 3l18 18" style="display:none"/></svg></button></div>
+        <div class="ph-head-left"><div class="title">投資總覽</div></div>
+        <div class="ph-head-right"><span id="sourceNote">行情讀取中</span><button type="button" class="ph-eye" id="portfolioPrivacy" aria-label="顯示總覽金額" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/><path id="portfolioEyeSlash" d="M3 3l18 18"/></svg></button></div>
       </div>
       <div class="ph-cards">
         <div class="card ph-stat"><div class="label">總市值</div><div id="marketValue" class="ph-number" data-private>--</div><div class="hint">目前持股現值</div></div>
@@ -1130,6 +1130,13 @@ let liveUpdatedAt=null;
 let liveOk=false;
 let liveRequestId=0;
 let closingRequestId=0;
+let lastQuoteRefreshAt=null;
+
+// This clock is the last successful receipt of holding prices, not trade time.
+function markQuoteRefresh(){lastQuoteRefreshAt=new Date();}
+function portfolioRefreshLabel(at){
+  return "最後更新："+(at?at.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei",hourCycle:"h23"}):"--");
+}
 
 function taipeiNowParts(){
   const parts=new Intl.DateTimeFormat("en-CA",{
@@ -1153,6 +1160,7 @@ async function loadClosingFallback(){
     const next=await r.json();
     if(request!==closingRequestId)return;
     pricePayload=next;
+    if(holdings.some(h=>[next?.prices?.[h.code],next?.portfolio_daily?.prices?.[h.code]].some(q=>Number.isFinite(q?.close)&&q.close>0)))markQuoteRefresh();
   }catch(e){
     if(request!==closingRequestId)return;
     pricePayload={prices:{},errors:[String(e)],market_date:null};
@@ -1195,6 +1203,7 @@ async function loadRealtime(){
   }catch(e){/* Missing batch is not a holiday or a dated quote. */}
   if(request!==liveRequestId)return;
   livePrices=next;liveOk=Object.keys(next).length>0;liveUpdatedAt=liveOk?new Date():null;
+  if(holdings.some(h=>next[h.code]?.dailyCodeOK&&!next[h.code].dailyDuplicate))markQuoteRefresh();
   // Never hold back the original price rendering while checking optional metadata.
   render();renderRealized();
   const day=portfolioDay(),p=taipeiNowParts(),mins=Number(p.hour)*60+Number(p.minute);
@@ -1204,6 +1213,7 @@ async function loadRealtime(){
     const q=next[code];return !q||(q.dailyCodeOK&&!q.dailyDuplicate&&!portfolioDailyQuoteTime(q,day));
   });
   if(!needs.length)return;
+  let supplementalHoldingReceived=false;
   try{
     const r=await fetch(endpoint+needs.map(code=>"TWS:"+code+":STOCK").join(",")+"?_="+Date.now(),{cache:"no-store",mode:"cors"});
     if(!r.ok)throw new Error("HTTP "+r.status);
@@ -1218,13 +1228,15 @@ async function loadRealtime(){
       if(Number.isFinite(px)&&px>0&&Number.isFinite(prev)&&prev>0){
         // Same formatted fields as the original request, with its own verified date.
         next[code]={close:px,prev,source:"即時",quoteAt,dailyDuplicate:false,dailyCodeOK:true};
+        supplementalHoldingReceived=true;
       }else if(q&&!Number.isFinite(q.quoteAt)&&Number(item["6"])===q.close&&Number(item["21"])===q.prev){
         // Raw-field mapping is not verified for this endpoint; use only an exact pair match.
         q.quoteAt=quoteAt;
+        supplementalHoldingReceived=true;
       }
     }
   }catch(e){/* Keep the original price and the explicit unknown-date flag. */}
-  if(request===liveRequestId){liveOk=Object.keys(next).length>0;if(liveOk&&!liveUpdatedAt)liveUpdatedAt=new Date();render();renderRealized();}
+  if(request===liveRequestId){if(supplementalHoldingReceived)markQuoteRefresh();liveOk=Object.keys(next).length>0;if(liveOk&&!liveUpdatedAt)liveUpdatedAt=new Date();render();renderRealized();}
 }
 
 let holdingsSort={key:null,dir:1};
@@ -1568,13 +1580,8 @@ function render(){
   const restoredAssets=actualAssets+PRIVATE_NET;
   const officialDay=pricePayload.portfolio_daily?.trade_date;
   const liveNote=portfolioLiveMarketNote(rows);
-  if(liveNote){
-    $("marketDate").textContent=liveNote;
-  }else if(officialDay&&rows.every(r=>r.quoteDate===officialDay)){
-    $("marketDate").textContent="官方收盤："+officialDay;
-  }else{
-    $("marketDate").textContent="價格來源／日期不完整";
-  }
+  $("marketDate").textContent=portfolioRefreshLabel(lastQuoteRefreshAt);
+  $("marketDate").title="最後成功讀取持股行情的台北時間，非成交時間。\n"+(liveNote||(officialDay&&rows.every(r=>r.quoteDate===officialDay)?"官方收盤："+officialDay:"價格來源／日期不完整"));
   renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,totalReturn);
   $("actualAssets").textContent=nf.format(actualAssets);
   $("restoredAssets").textContent=nf.format(restoredAssets); $("restoredAssets").className="r "+cls(restoredAssets-CAPITAL);
