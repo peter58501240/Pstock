@@ -72,6 +72,7 @@ button.badge.live:disabled{cursor:wait;opacity:.75}
 .trend-chart{height:780px;min-height:600px;touch-action:none;overscroll-behavior:contain;position:relative;width:100%}
 .trend-cursor-price{position:absolute;z-index:20;display:none;transform:translateY(-50%);padding:3px 6px;border-radius:4px;background:#111827;color:#fff;font-size:11px;font-weight:800;line-height:1.2;pointer-events:none;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.18)}
 .trend-status{padding:9px 14px;color:var(--muted);font-size:12px;border-top:1px solid var(--line)}
+.chart-asof{padding:7px 14px;color:#92400e;background:#fffbeb;font-size:13px}
 .trend-help{padding:12px 14px;background:#f8fafc;border-top:1px solid var(--line);font-size:12px;line-height:1.7;color:#475569}
 #trendPanel:fullscreen,#trendPanel.trend-fallback-fullscreen,#fibPanel:fullscreen,#fibPanel.fib-fallback-fullscreen,#patternPanel:fullscreen,#patternPanel.pattern-fallback-fullscreen{width:100vw;height:100vh;max-width:none;margin:0;border:0;border-radius:0;background:#fff;display:flex;flex-direction:column;overflow:hidden}
 #trendPanel.trend-fallback-fullscreen,#fibPanel.fib-fallback-fullscreen,#patternPanel.pattern-fallback-fullscreen{position:fixed;inset:0;z-index:99999}
@@ -302,6 +303,7 @@ button.badge.live:disabled{cursor:wait;opacity:.75}
       </div>
       <details id="trendOptions"><summary>均線與圖層</summary><div class="tr-options" id="trendLayerControls"></div></details>
       <div id="trendPatternSummary"></div>
+      <div id="trendAsOf" class="chart-asof" hidden></div>
       <div id="trendChart" class="trend-chart"></div>
       <div id="trendStatus" class="trend-status">歷史資料讀取中…</div>
     </div>
@@ -334,6 +336,7 @@ button.badge.live:disabled{cursor:wait;opacity:.75}
         <button id="fibResetBtn" class="btn">回復視野</button>
         <button id="fibFullscreenBtn" class="btn">⛶ 全螢幕橫向</button>
       </div>
+      <div id="fibAsOf" class="chart-asof" hidden></div>
       <div id="fibChart" class="trend-chart"></div>
       <div id="fibStatus" class="trend-status">歷史資料讀取中…</div>
     </div>
@@ -355,6 +358,7 @@ button.badge.live:disabled{cursor:wait;opacity:.75}
         <button id="patternResetBtn" class="btn">回復視野</button>
         <button id="patternFullscreenBtn" class="btn">⛶ 全螢幕橫向</button>
       </div>
+      <div id="patternAsOf" class="chart-asof" hidden></div>
       <div id="patternChart" class="trend-chart"></div>
       <div id="patternStatus" class="trend-status">型態資料讀取中…</div>
     </div>
@@ -1157,21 +1161,86 @@ function isTaiwanMarketHours(){
   return mins>=8*60+55 && mins<=13*60+35;
 }
 
+// Retain only dated, validated rows. Never carry a previous pair into a new day.
+const portfolioCacheKey="pstock.quotes.v1";
+function acceptClosing(next,restore=false){
+  const today=portfolioDay();
+  const allowed=day=>portfolioDailyCalendar(day).state==="scheduled"&&
+    (day<today||(day===today&&taipeiMinutes()>=810));
+  const valid=(row,day)=>portfolioValidClose(row,day)&&allowed(day)&&
+    typeof row.source==="string"&&!!row.source.trim();
+  const prices={...pricePayload.prices};
+  let received=false;
+  const codes=new Set([...holdings,...realized].map(h=>h.code));
+  const owned=new Set(holdings.map(h=>h.code));
+  const merge=(rows,old={},day=null)=>{
+    const out={...old};
+    for(const code of codes){
+      const row=rows?.[code],date=day??row?.market_date;
+      if(!valid(row,date)||date<(out[code]?.market_date||""))continue;
+      out[code]={close:row.close,source:row.source,market_date:date};
+      if(owned.has(code))received=true;
+    }
+    return out;
+  };
+  let pair=pricePayload.portfolio_daily;
+  const d=next?.portfolio_daily;
+  if(d?.basis==="official_unadjusted_close"&&allowed(d.trade_date)&&d.trade_date>=(pair?.trade_date||"")){
+    const same=d.trade_date===pair?.trade_date?pair:null;
+    const current=merge(d.prices,same?.prices,d.trade_date);
+    const previous=portfolioDailyPreviousScheduled(d.trade_date);
+    const prior=previous&&d.previous_date===previous
+      ?merge(d.previous_prices,same?.previous_prices,previous):same?.previous_prices||{};
+    if(Object.keys(current).length)pair={basis:d.basis,trade_date:d.trade_date,prices:current,
+      previous_date:previous,previous_prices:prior,errors:Array.isArray(d.errors)?d.errors:[]};
+  }
+  const combined=merge(next?.prices,prices);
+  for(const [code,row] of Object.entries(pair?.prices||{})){
+    if(!combined[code]||combined[code].market_date<row.market_date)combined[code]=row;
+  }
+  pricePayload={prices:combined,portfolio_daily:pair};
+  if(received&&!restore)markQuoteRefresh();
+}
+function acceptLive(next,restore=false){
+  const day=portfolioDay(),owned=new Set(holdings.map(h=>h.code));
+  let received=false;
+  for(const {code} of [...holdings,...realized]){
+    const q=next[code],old=livePrices[code];
+    if(!q?.dailyCodeOK||q.dailyDuplicate||!Number.isFinite(q.close)||q.close<=0)continue;
+    const time=portfolioDailyQuoteTime(q,day);
+    if(time&&(!old?.quoteAt||q.quoteAt>=old.quoteAt)){
+      livePrices[code]={...q,retained:restore};
+      if(owned.has(code))received=true;
+    }else if(!restore&&!Number.isFinite(q.quoteAt)&&!old){
+      livePrices[code]=q; // undated: display only, never a daily price pair
+    }
+  }
+  liveOk=Object.keys(livePrices).length>0;
+  if(received&&!restore){liveUpdatedAt=new Date();markQuoteRefresh();}
+}
+function restoreQuotes(){
+  try{
+    const saved=JSON.parse(localStorage.getItem(portfolioCacheKey));
+    if(!saved)return;
+    acceptClosing(saved.closing,true);
+    acceptLive(saved.live||{},true);
+    if(saved.at&&Number.isFinite(Date.parse(saved.at)))lastQuoteRefreshAt=new Date(saved.at);
+  }catch(e){/* Storage is optional. */}
+}
+function saveQuotes(){
+  try{
+    const live=Object.fromEntries(Object.entries(livePrices).filter(([,q])=>portfolioDailyQuoteTime(q,portfolioDay())));
+    localStorage.setItem(portfolioCacheKey,JSON.stringify({closing:pricePayload,live,at:lastQuoteRefreshAt}));
+  }catch(e){/* Keep the current in-memory snapshot. */}
+}
+function taipeiMinutes(){
+  const p=taipeiNowParts();
+  return Number(p.hour)*60+Number(p.minute);
+}
 async function loadClosingFallback(){
   const request=++closingRequestId;
-  try{
-    const r=await fetch("data/prices.json?ts="+Date.now(),{cache:"no-store"});
-    if(!r.ok) throw new Error("HTTP "+r.status);
-    const next=await r.json();
-    if(request!==closingRequestId)return;
-    pricePayload=next;
-    if(holdings.some(h=>[next?.prices?.[h.code],next?.portfolio_daily?.prices?.[h.code]].some(q=>Number.isFinite(q?.close)&&q.close>0)))markQuoteRefresh();
-  }catch(e){
-    if(request!==closingRequestId)return;
-    pricePayload={prices:{},errors:[String(e)],market_date:null};
-  }
-  render();
-  renderRealized();
+  const next=await fetchJsonTimeout("data/prices.json?ts="+Date.now(),12000);
+  if(request===closingRequestId)acceptClosing(next);
 }
 
 // Keep the original FORMAT price fields. Timestamp is optional metadata,
@@ -1191,9 +1260,7 @@ async function loadRealtime(){
   const next={};
   const seen=new Set();
   try{
-    const r=await fetch(endpoint+symbols+"?column=FORMAT&_="+Date.now(),{cache:"no-store",mode:"cors"});
-    if(!r.ok) throw new Error("HTTP "+r.status);
-    const j=await r.json();
+    const j=await fetchJsonTimeout(endpoint+symbols+"?column=FORMAT&_="+Date.now(),8000);
     for(const item of (j.data||[])){
       const code=String(item["200010"]||"").trim();
       const px=Number(item["200026"]),prev=Number(item["200031"]);
@@ -1207,10 +1274,7 @@ async function loadRealtime(){
     }
   }catch(e){/* Missing batch is not a holiday or a dated quote. */}
   if(request!==liveRequestId)return;
-  livePrices=next;liveOk=Object.keys(next).length>0;liveUpdatedAt=liveOk?new Date():null;
-  if(holdings.some(h=>next[h.code]?.dailyCodeOK&&!next[h.code].dailyDuplicate))markQuoteRefresh();
-  // Never hold back the original price rendering while checking optional metadata.
-  render();renderRealized();
+  acceptLive(next);
   const day=portfolioDay(),p=taipeiNowParts(),mins=Number(p.hour)*60+Number(p.minute);
   const formal=portfolioDailyCalculate(holdings,day,false);
   if(portfolioDailyCalendar(day).state==="closed"||mins<540||(mins>=810&&formal.trade===day&&formal.covered===formal.total))return;
@@ -1218,11 +1282,9 @@ async function loadRealtime(){
     const q=next[code];return !q||(q.dailyCodeOK&&!q.dailyDuplicate&&!portfolioDailyQuoteTime(q,day));
   });
   if(!needs.length)return;
-  let supplementalHoldingReceived=false;
   try{
-    const r=await fetch(endpoint+needs.map(code=>"TWS:"+code+":STOCK").join(",")+"?_="+Date.now(),{cache:"no-store",mode:"cors"});
-    if(!r.ok)throw new Error("HTTP "+r.status);
-    const j=await r.json();if(request!==liveRequestId)return;
+    const j=await fetchJsonTimeout(endpoint+needs.map(code=>"TWS:"+code+":STOCK").join(",")+"?_="+Date.now(),6500);
+    if(request!==liveRequestId)return;
     const counts=new Map();for(const item of (j.data||[])){const c=String(item["200010"]||"").trim();counts.set(c,(counts.get(c)||0)+1);}
     for(const item of (j.data||[])){
       const code=String(item["200010"]||"").trim(),q=next[code];
@@ -1233,15 +1295,13 @@ async function loadRealtime(){
       if(Number.isFinite(px)&&px>0&&Number.isFinite(prev)&&prev>0){
         // Same formatted fields as the original request, with its own verified date.
         next[code]={close:px,prev,source:"即時",quoteAt,dailyDuplicate:false,dailyCodeOK:true};
-        supplementalHoldingReceived=true;
       }else if(q&&!Number.isFinite(q.quoteAt)&&Number(item["6"])===q.close&&Number(item["21"])===q.prev){
         // Raw-field mapping is not verified for this endpoint; use only an exact pair match.
         q.quoteAt=quoteAt;
-        supplementalHoldingReceived=true;
       }
     }
   }catch(e){/* Keep the original price and the explicit unknown-date flag. */}
-  if(request===liveRequestId){if(supplementalHoldingReceived)markQuoteRefresh();liveOk=Object.keys(next).length>0;if(liveOk&&!liveUpdatedAt)liveUpdatedAt=new Date();render();renderRealized();}
+  if(request===liveRequestId)acceptLive(next);
 }
 
 let holdingsSort={key:null,dir:1};
@@ -1310,7 +1370,7 @@ function renderHoldingsStrengthBoard(rows){
 }
 
 
-let portfolioHistory=null;
+let portfolioSnapshot=null;
 function portfolioDay(){
   const p=taipeiNowParts();
   return p.year+"-"+p.month+"-"+p.day;
@@ -1322,25 +1382,33 @@ function portfolioInSession(){
 function portfolioValidClose(item,day){
   return !!day&&item?.market_date===day&&typeof item.close==="number"&&Number.isFinite(item.close)&&item.close>0;
 }
-function portfolioQuote(h){
+function portfolioQuote(h,preferLive=false){
   const lp=liveOk?livePrices[h.code]:null, p=pricePayload.prices?.[h.code], d=pricePayload.portfolio_daily;
   const parts=taipeiNowParts(),day=parts.year+"-"+parts.month+"-"+parts.day;
   const calendar=portfolioDailyCalendar(day),mins=Number(parts.hour)*60+Number(parts.minute);
   const official=d?.prices?.[h.code];
   const officialOK=d?.basis==="official_unadjusted_close"&&portfolioValidClose(official,d?.trade_date);
   const time=lp?.dailyCodeOK&&!lp.dailyDuplicate?portfolioDailyQuoteTime(lp,day):null;
-  if(calendar.state!=="closed"&&portfolioInSession()&&lp){
-    // The original market-value path may show a returned price without a timestamp,
-    // but must label it as unverified; never treat a known stale quote as current.
-    if(time)return {close:lp.close,prev:lp.prev,source:"即時"};
-    if(lp.dailyCodeOK&&!lp.dailyDuplicate&&!Number.isFinite(lp.quoteAt))return {close:lp.close,prev:lp.prev,source:"即時回傳（日期未核）"};
+  if(time&&calendar.state==="scheduled"&&mins>=540&&(preferLive||mins<810||!officialOK||d.trade_date!==day)){
+    const source=lp.retained?"上次報價":mins<810?"即時":"即時暫估";
+    return {close:lp.close,prev:lp.prev,source:source+" "+day+" "+time,live:true,retained:lp.retained};
   }
-  if(officialOK&&d.trade_date===day)return {close:official.close,prev:null,source:official.source,date:official.market_date};
-  if(calendar.state!=="closed"&&mins>=540&&time)return {close:lp.close,prev:lp.prev,source:"即時暫估 "+day+" "+time};
-  if(officialOK)return {close:official.close,prev:null,source:official.source,date:official.market_date};
-  if(portfolioValidClose(p,p?.market_date))return {close:p.close,prev:null,source:(p.source||"收盤")+" 備援 "+p.market_date.slice(5)};
-  if(lp&&!Number.isFinite(lp.quoteAt))return {close:lp.close,prev:lp.prev,source:"即時備援（日期未核）"};
-  return {close:h.fallback,prev:null,source:"備援（日期未核）"};
+  if(officialOK&&(!p?.market_date||official.market_date>=p.market_date)){
+    return {close:official.close,source:"官方收盤 "+official.market_date,date:official.market_date};
+  }
+  if(portfolioValidClose(p,p?.market_date))return {close:p.close,source:"收盤備援 "+p.market_date,date:p.market_date};
+  if(h.fallback==null)return {close:null,source:"無行情"};
+  return {close:h.fallback,source:"備援（日期未核）"};
+}
+function buildPortfolioSnapshot(){
+  const daily=portfolioDailyChange(holdings,null,portfolioDay());
+  // Never value a holding at an official close and compute its change at a different tick.
+  const preferLive=daily.live&&Number.isFinite(daily.amount);
+  const quotes=new Map();
+  for(const h of [...holdings,...realized]){
+    if(!quotes.has(h.code))quotes.set(h.code,portfolioQuote(h,preferLive));
+  }
+  return {daily,quotes};
 }
 function portfolioDailyQuoteTime(q,day,now=Date.now()){
   if(!q||!Number.isFinite(q.quoteAt)||q.quoteAt>now)return null;
@@ -1408,17 +1476,17 @@ function portfolioDailyCalculate(rows,day,live){
       if(prevOK)record(previousSources,"鉅亨網供應商前收",r.code);
       else if(nowOK)why.push("供應商前收未核實");
       if(why.length){missing.push(r.code+" 缺"+why.join("／"));continue;}
-      base+=r.qty*q.prev;current+=r.qty*q.close;covered++;
+      base+=Math.round(r.qty*q.prev);current+=Math.round(r.qty*q.close);covered++;
     }
   }else{
     for(const r of rows){
       const now=d?.prices?.[r.code],prev=d?.previous_prices?.[r.code];
       const why=[];
-      const nowOK=valid(now,trade),prevOK=valid(prev,previous)&&!!trade&&!!previous&&previous<trade;
+      const nowOK=valid(now,trade),prevOK=valid(prev,previous)&&!!trade&&previous===portfolioDailyPreviousScheduled(trade);
       if(nowOK)record(currentSources,now.source.trim(),r.code);else why.push((trade||"日期未核對")+" 本期收盤（價格／來源未核實）");
       if(prevOK)record(previousSources,prev.source.trim(),r.code);else why.push((previous||"日期未核對")+" 前收（價格／來源未核實）");
       if(why.length){missing.push(r.code+" 缺"+why.join("／"));continue;}
-      base+=r.qty*prev.close;current+=r.qty*now.close;covered++;
+      base+=Math.round(r.qty*prev.close);current+=Math.round(r.qty*now.close);covered++;
     }
   }
   const complete=rows.length>0&&covered===rows.length&&base>0;
@@ -1466,14 +1534,8 @@ function portfolioDailyDisplay(daily){
   return {label,amount:complete?daily.amount:null,pct:complete?daily.pct:null,hint,details};
 }
 async function loadPortfolioHistory(){
-  if(portfolioHistory)return;
-  try{
-    portfolioHistory=await loadHistory();
-    render();
-  }catch(e){
-    // Live previous-close quotes can still supply daily changes.
-    // If official history is unavailable, keep the missing value as a dash.
-  }
+  try{await loadHistory(true);}
+  catch(e){/* Existing dated chart data stays available. */}
 }
 function bindPortfolioPrivacy(){
   const hero=$("portfolioHero"),btn=$("portfolioPrivacy");
@@ -1535,7 +1597,7 @@ function renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,t
   const soldCost=portfolioRealizedCost(totalCost);
   pair("portfolioRealized",REALIZED_TOTAL,soldCost?100*REALIZED_TOTAL/soldCost:null);
   pair("totalPnl",totalPnl,totalReturn);
-  const daily=portfolioDailyChange(rows,portfolioHistory,portfolioDay());
+  const daily=portfolioSnapshot.daily;
   const display=portfolioDailyDisplay(daily);
   $("portfolioDailyLabel").textContent=display.label;
   pair("portfolioDaily",display.amount,display.pct);
@@ -1551,14 +1613,15 @@ function renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,t
 }
 
 function portfolioLiveMarketNote(rows){
-  if(!rows.length||!rows.every(r=>r.source==="即時"||r.source.startsWith("即時暫估 ")||r.source==="即時回傳（日期未核）"))return null;
-  const undated=rows.some(r=>r.source==="即時回傳（日期未核）");
-  const fetched=liveUpdatedAt?liveUpdatedAt.toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei"}):"未核對";
-  return "鉅亨網 "+(undated?"回傳價格（部分日期未核）":portfolioInSession()?"盤中報價":"當日暫估")+"｜抓取 "+fetched;
+  if(!rows.length||!rows.every(r=>r.live))return null;
+  const times=rows.map(r=>r.source.slice(-8)).sort();
+  const range=times[0]+(times.at(-1)===times[0]?"":"～"+times.at(-1));
+  return "鉅亨網 "+(rows.some(r=>r.retained)?"含上次報價":portfolioInSession()?"盤中報價":"當日暫估")+"｜"+range;
 }
 function render(){
+  portfolioSnapshot=buildPortfolioSnapshot();
   const rows=holdings.map(h=>{
-    const quote=portfolioQuote(h);
+    const quote=portfolioSnapshot.quotes.get(h.code);
     const close=Number(quote.close);
     const value=Math.round(h.qty*close);
     // 券商試算口徑：依「庫存原始批次」逐批估算賣出成本，再加總。
@@ -1574,7 +1637,7 @@ function render(){
     const netSellValue=value-sellFee-sellTax;
     const pnl=netSellValue-h.cost;
     const ret=100*pnl/h.cost;
-    return {...h,close,value,netSellValue,sellFee,sellTax,pnl,ret,source:quote.source,prev:quote.prev,quoteDate:quote.date};
+    return {...h,...quote,close,value,netSellValue,sellFee,sellTax,pnl,ret,quoteDate:quote.date};
   });
   const totalCost=rows.reduce((s,x)=>s+x.cost,0);
   const marketValue=rows.reduce((s,x)=>s+x.value,0);
@@ -2299,12 +2362,51 @@ function autoTrendLines(bars){
     trendDetails:{up,down}
   };
 }
-async function loadHistory(){
-  if(historyPayload) return historyPayload;
-  const r=await fetch("data/history.json?ts="+Date.now(),{cache:"no-store"});
-  if(!r.ok) throw new Error("歷史資料 HTTP "+r.status);
-  historyPayload=await r.json();
-  return historyPayload;
+let historyRequest=null;
+const chartRequests=new Map();
+function chartCutoff(){
+  const day=portfolioDay();
+  if(portfolioDailyCalendar(day).state==="scheduled"&&taipeiMinutes()>=810)return day;
+  return portfolioDailyPreviousScheduled(day);
+}
+function checkedBars(rows,cutoff){
+  if(!Array.isArray(rows))return [];
+  const byDate=new Map();
+  for(const b of rows){
+    if(!b||!/^\d{4}-\d{2}-\d{2}$/.test(b.date)||b.date>cutoff)continue;
+    const stamp=Date.parse(b.date+"T00:00:00Z");
+    if(!Number.isFinite(stamp)||new Date(stamp).toISOString().slice(0,10)!==b.date)continue;
+    if(![b.open,b.high,b.low,b.close].every(x=>Number.isFinite(x)&&x>0)||
+       b.low>Math.min(b.open,b.close)||b.high<Math.max(b.open,b.close)||
+       !Number.isSafeInteger(b.volume)||b.volume<0)continue;
+    if(byDate.has(b.date))return [];
+    byDate.set(b.date,b);
+  }
+  return [...byDate.values()].sort((a,b)=>a.date.localeCompare(b.date));
+}
+function installHistory(code,info){
+  const cutoff=chartCutoff()||portfolioDay();
+  const bars=checkedBars(info?.bars,cutoff);
+  const old=historyPayload.tickers[code];
+  const official=pricePayload.portfolio_daily?.prices?.[code];
+  const tail=bars.at(-1);
+  if(tail&&portfolioValidClose(official,tail.date)&&Math.abs(official.close-tail.close)>0.005)bars.pop();
+  const last=bars.at(-1);
+  if(!last||last.date<old?.last_date||bars.length<60||
+    (old&&last.date===old.last_date&&bars.length<old.bars.length))return old;
+  return historyPayload.tickers[code]={...info,bars,last_date:last.date};
+}
+async function loadHistory(force=false){
+  if(historyRequest)return historyRequest;
+  if(historyPayload&&!force)return historyPayload;
+  historyPayload??={tickers:{}};
+  historyRequest=fetchJsonTimeout("data/history.json?ts="+Date.now(),12000).then(next=>{
+    for(const [code,info] of Object.entries(next?.tickers||{})){
+      if(/^\d{4,6}$/.test(code))installHistory(code,{...info,source:info.source||next.source});
+    }
+    return historyPayload;
+  }).catch(()=>historyPayload).finally(()=>{historyRequest=null;});
+  return historyRequest;
 }
 
 let finMindStockInfoCache=null;
@@ -2332,18 +2434,16 @@ async function fetchFinMindHistory(code){
     dataset:"TaiwanStockPrice",
     data_id:code,
     start_date:isoDateDaysAgo(820),
-    end_date:new Date().toISOString().slice(0,10)
+    end_date:chartCutoff()||portfolioDay()
   });
   const data=await fetchJsonTimeout("https://api.finmindtrade.com/api/v4/data?"+qs.toString(),18000);
   if(Number(data?.status)!==200||!Array.isArray(data?.data)||data.data.length<60){
     throw new Error(data?.msg||"FinMind 無足夠歷史資料");
   }
-  const bars=data.data.map(r=>({
-    date:String(r.date).slice(0,10),
-    open:Number(r.open),high:Number(r.max),low:Number(r.min),close:Number(r.close),
-    volume:Number(r.Trading_Volume)||0
-  })).filter(b=>b.date&&[b.open,b.high,b.low,b.close].every(Number.isFinite))
-    .sort((a,b)=>a.date.localeCompare(b.date));
+  const bars=checkedBars(data.data.filter(r=>String(r.stock_id)===code).map(r=>({
+    date:String(r.date).slice(0,10),open:Number(r.open),high:Number(r.max),low:Number(r.min),close:Number(r.close),
+    volume:r.Trading_Volume==null||r.Trading_Volume===""?null:Number(r.Trading_Volume)
+  })),chartCutoff()||portfolioDay());
   if(bars.length<60) throw new Error("FinMind 歷史資料不足");
   return bars;
 }
@@ -2363,7 +2463,7 @@ async function fetchYahooHistoryViaBrowser(code){
       try{
         const data=await fetchJsonTimeout(prox(base),16000);
         const r=data?.chart?.result?.[0];
-        if(!r) throw new Error("Yahoo 無資料");
+        if(!r||r.meta?.symbol!==code+"."+suffix)throw new Error("Yahoo 代號不符");
         const ts=r.timestamp||[],q=r.indicators?.quote?.[0]||{};
         const bars=[];
         ts.forEach((t,i)=>{
@@ -2371,10 +2471,11 @@ async function fetchYahooHistoryViaBrowser(code){
           if(![o,h,l,cl].every(Number.isFinite)) return;
           bars.push({
             date:new Date(Number(t)*1000).toISOString().slice(0,10),
-            open:o,high:h,low:l,close:cl,volume:Number(q.volume?.[i])||0
+            open:o,high:h,low:l,close:cl,volume:q.volume?.[i]??null
           });
         });
-        if(bars.length>=60) return {bars,market:suffix==="TW"?"上市":"上櫃"};
+        const checked=checkedBars(bars,chartCutoff()||portfolioDay());
+        if(checked.length>=60)return {bars:checked,market:suffix==="TW"?"上市":"上櫃"};
         throw new Error("Yahoo 歷史資料不足");
       }catch(e){lastErr=e;}
     }
@@ -2398,32 +2499,27 @@ async function lookupFinMindStockName(code){
 }
 async function ensureCustomHistory(code){
   await loadHistory();
-  if(historyPayload?.tickers?.[code]) return historyPayload.tickers[code];
-
-  let bars=null,market="台股",source="";
-  try{
-    bars=await fetchFinMindHistory(code);
-    source="FinMind";
-  }catch(finErr){
+  const existing=historyPayload.tickers[code];
+  if(existing&&(!chartCutoff()||existing.last_date>=chartCutoff()))return existing;
+  if(chartRequests.has(code))return chartRequests.get(code);
+  const pending=(async()=>{
+    const name=existing?.name;
     try{
-      const y=await fetchYahooHistoryViaBrowser(code);
-      bars=y.bars; market=y.market; source="Yahoo Finance";
-    }catch(yErr){
-      throw new Error("找不到 "+code+" 的歷史資料（FinMind / Yahoo 都查詢失敗）");
-    }
-  }
-
-  const meta=await lookupFinMindStockName(code);
-  const info={
-    name:meta?.name||code,
-    market:meta?.market||market,
-    bars,
-    last_date:bars[bars.length-1]?.date||"",
-    dynamic:true,
-    source
-  };
-  historyPayload.tickers[code]=info;
-  return info;
+      const bars=await fetchFinMindHistory(code);
+      const info=installHistory(code,{...existing,name:name||code,bars,dynamic:!existing||existing.dynamic,source:"FinMind"});
+      if(info&&info!==existing)return info;
+    }catch(e){/* Keep the last verified history on provider failure. */}
+    if(existing)return existing;
+    const y=await fetchYahooHistoryViaBrowser(code);
+    const info=installHistory(code,{name:code,...y,dynamic:true,source:"Yahoo Finance"});
+    if(!info)throw new Error("無可核對的歷史 K 線");
+    return info;
+  })().then(async info=>{
+    if(!existing&&info.name===code)info.name=(await lookupFinMindStockName(code))?.name||code;
+    return info;
+  }).finally(()=>chartRequests.delete(code));
+  chartRequests.set(code,pending);
+  return pending;
 }
 function ensureTickerOption(selectId,code,name){
   const sel=$(selectId);
@@ -2435,11 +2531,56 @@ function ensureTickerOption(selectId,code,name){
     sel.appendChild(opt);
   }
 }
+function bindChartTicker(id){
+  const ticker=$(id);
+  if(ticker.dataset.chartBound)return false;
+  const initial=ticker.value;
+  holdings.forEach(h=>ensureTickerOption(id,String(h.code),h.name));
+  if(initial)ticker.value=initial;
+  else if([...ticker.options].some(o=>o.value==="4919"))ticker.value="4919";
+  ticker.dataset.chartBound="1";
+  return true;
+}
+function chartNotice(target,info){
+  const note=$(target+"AsOf");
+  $(target+"Chart").hidden=!info?.bars?.length;
+  if(!note)return;
+  const date=info?.last_date;
+  const expected=date&&chartCutoff();
+  note.hidden=!!date&&!!expected&&date>=expected;
+  note.textContent=!date?"尚無可核對的日 K":!expected?"日 K 截至 "+date+"｜交易日曆待核對":
+    date<expected?"日 K 截至 "+date+"｜尚未取得 "+expected+" 完整行情":"";
+}
+async function openChart(target){
+  const ticker=$(target+"Ticker"),code=ticker.value;
+  const token=ticker.dataset.request=String(Number(ticker.dataset.request||0)+1);
+  const render=()=>{
+    const info=historyPayload?.tickers?.[code];
+    chartNotice(target,info);
+    if(!info?.bars?.length)return;
+    if(target==="fib")showFibTicker(code);
+    else if(target==="pattern")renderPattern();
+    else renderTrend();
+  };
+  const info=historyPayload?.tickers?.[code];
+  render();
+  if(info?.last_date&&(!chartCutoff()||info.last_date>=chartCutoff()))return;
+  try{
+    await ensureCustomHistory(code);
+    if(ticker.dataset.request===token&&ticker.value===code)render();
+  }catch(e){
+    if(ticker.dataset.request===token)$(target+"Status").textContent=code+" 尚無可核對的歷史資料。";
+  }
+}
 async function loadCustomTicker(codeRaw,target){
   const code=validateTaiwanStockCode(codeRaw);
   const statusId=target==="trend"?"trendStatus":target==="fib"?"fibStatus":"patternStatus";
   $(statusId).textContent="正在下載 "+code+" 歷史 K 線…";
+  const ticker=$(target+"Ticker");
+  const token=ticker.dataset.request=String(Number(ticker.dataset.request||0)+1);
   const info=await ensureCustomHistory(code);
+  if(ticker.dataset.request!==token)return;
+  chartNotice(target,info);
   ensureTickerOption("trendTicker",code,info.name);
   ensureTickerOption("fibTicker",code,info.name);
   ensureTickerOption("patternTicker",code,info.name);
@@ -2664,10 +2805,8 @@ function renderTrend(preserveView=false){
 }
 async function initTrendTab(){
   try{
-    if(!$("trendTicker").options.length){
-      $("trendTicker").innerHTML=holdings.map(h=>'<option value="'+h.code+'">'+h.code+" "+h.name+"</option>").join("");
-      $("trendTicker").value="4919";
-      $("trendTicker").onchange=()=>renderTrend();
+    if(bindChartTicker("trendTicker")){
+      $("trendTicker").onchange=()=>openChart("trend");
       $("trendLoadCodeBtn").onclick=async()=>{
         try{await loadCustomTicker($("trendCodeInput").value,"trend");}
         catch(e){$("trendStatus").textContent="查詢失敗："+e.message;}
@@ -2683,7 +2822,7 @@ async function initTrendTab(){
     }
     $("trendStatus").textContent="歷史資料讀取中…";
     await loadHistory();
-    renderTrend();
+    await openChart("trend");
   }catch(e){
     $("trendStatus").textContent="切線資料讀取失敗："+e.message;
   }
@@ -4370,10 +4509,8 @@ async function togglePatternFullscreen(){
 document.addEventListener("fullscreenchange",()=>{const btn=$("patternFullscreenBtn");if(!btn)return;btn.textContent=document.fullscreenElement===$("patternPanel")?"✕ 離開全螢幕":"⛶ 全螢幕橫向";if(patternInitialized)setTimeout(()=>{Plotly.Plots.resize($("patternChart"));updatePatternDateTicks();schedulePatternAutoscale();},120);});
 async function initPatternTab(){
   try{
-    if(!$("patternTicker").options.length){
-      $("patternTicker").innerHTML=holdings.map(h=>'<option value="'+h.code+'">'+h.code+" "+h.name+"</option>").join("");
-      $("patternTicker").value="4919";
-      $("patternTicker").onchange=()=>renderPattern();
+    if(bindChartTicker("patternTicker")){
+      $("patternTicker").onchange=()=>openChart("pattern");
       $("patternStateMode").onchange=()=>renderPattern();
       $("patternLoadCodeBtn").onclick=async()=>{try{await loadCustomTicker($("patternCodeInput").value,"pattern");}catch(e){$("patternStatus").textContent="查詢失敗："+e.message;}};
       $("patternCodeInput").addEventListener("keydown",e=>{if(e.key==="Enter")$("patternLoadCodeBtn").click();});
@@ -4385,7 +4522,7 @@ async function initPatternTab(){
     }
     $("patternStatus").textContent="型態資料讀取中…";
     await loadHistory();
-    renderPattern();
+    await openChart("pattern");
   }catch(e){$("patternStatus").textContent="型態資料讀取失敗："+e.message;}
 }
 
@@ -4989,7 +5126,7 @@ function renderFib(){
     : prefix+(cand.manual?"手動錨點｜":"")+modeLabel+"｜"+(cand.direction==="up"?"上升波段":"下降波段")+"｜"+
       "A "+cand.p1.date+" "+cand.start.toFixed(2)+" → B "+cand.p2.date+" "+cand.end.toFixed(2)+
       (cand.manual?"":"｜"+cand.waveCount+" 段推進") +
-      "｜現價 "+current.toFixed(2)+"｜"+fibZoneText(cand,current);
+      "｜"+fibBars.at(-1).date+" 收盤 "+current.toFixed(2)+"｜"+fibZoneText(cand,current);
 }
 function switchFibWave(delta){
   if(!fibCandidates.length) return;
@@ -5030,12 +5167,8 @@ async function initFibTab(){
   try{
     const ticker=$("fibTicker");
     // A search on another tab can add options before the first visit here.
-    if(!ticker.dataset.fibBound){
-      const initial=ticker.value;
-      holdings.forEach(h=>ensureTickerOption("fibTicker",String(h.code),h.name));
-      if(initial) ticker.value=initial;
-      else if([...ticker.options].some(o=>o.value==="4919")) ticker.value="4919";
-      ticker.onchange=()=>showFibTicker(ticker.value);
+    if(bindChartTicker("fibTicker")){
+      ticker.onchange=()=>openChart("fib");
       $("fibMode").onchange=()=>{stopFibAnchorEdit();renderFib();};
       $("fibLoadCodeBtn").onclick=async()=>{
         try{await loadCustomTicker($("fibCodeInput").value,"fib");}
@@ -5055,11 +5188,10 @@ async function initFibTab(){
       $("fibZoomOutBtn").onclick=()=>zoomFib(1.38);
       $("fibResetBtn").onclick=()=>resetFibZoom();
       $("fibFullscreenBtn").onclick=()=>toggleFibFullscreen();
-      ticker.dataset.fibBound="1";
     }
     $("fibStatus").textContent="歷史資料讀取中…";
     await loadHistory();
-    showFibTicker(ticker.value);
+    await openChart("fib");
   }catch(e){
     $("fibStatus").textContent="費波資料讀取失敗："+e.message;
   }
@@ -5067,11 +5199,8 @@ async function initFibTab(){
 
 function renderRealized(){
   $("realizedRows").innerHTML=realized.map((r,i)=>{
-    const lp=livePrices[r.code];
-    const p=pricePayload.prices?.[r.code];
-    const px=Number(lp?.close ?? p?.close);
+    const {close:px,source}=portfolioSnapshot.quotes.get(r.code);
     const pxText=Number.isFinite(px)?px.toFixed(2):"--";
-    const source=lp?"即時":(p?.source?"收盤":"--");
     return '<tr><td><span class="rank '+(i<3?"top":"")+'">'+(i+1)+'</span><button class="stock-detail-link" type="button" data-trade-detail="'+r.code+'" aria-haspopup="dialog"><span class="name">'+r.name+'</span><span class="code">'+r.code+'</span><span class="detail-chevron" aria-hidden="true">›</span></button></td><td>'+nf.format(r.qty)+'</td><td>'+r.buy.toFixed(2)+'</td><td>'+r.sell.toFixed(2)+'</td><td><b>'+pxText+'</b><div class="code">'+source+'</div></td><td><span class="pill '+cls(r.pnl)+'">'+sign(r.pnl)+'</span></td><td class="'+cls(r.ret)+'"><b>'+pct(r.ret)+'</b></td></tr>';
   }).join("");
 }
@@ -5084,12 +5213,18 @@ function refreshPortfolioQuotes(){
   status.textContent="";
   for(const button of buttons){button.disabled=true;button.setAttribute("aria-busy","true");button.textContent="更新中…";}
   quoteRefreshPending=Promise.resolve().then(async()=>{
+    for(const q of Object.values(livePrices))q.retained=true;
     await Promise.allSettled([loadClosingFallback(),loadRealtime()]);
+    render();
+    renderRealized();
+    saveQuotes();
+    void loadPortfolioHistory();
     if(lastQuoteRefreshAt===before){
       status.textContent="更新失敗";
     }else{
-      const daily=portfolioDailyChange(holdings,portfolioHistory,portfolioDay());
-      status.textContent=daily.total>0&&daily.covered===daily.total&&Number.isFinite(daily.amount)?"":"行情未齊";
+      const daily=portfolioSnapshot.daily;
+      const retained=holdings.some(h=>portfolioSnapshot.quotes.get(h.code).retained);
+      status.textContent=retained?"含上次報價":Number.isFinite(daily.amount)?"":"行情未齊";
     }
   }).catch(()=>{status.textContent="更新失敗";}).finally(()=>{
     for(const button of buttons){button.disabled=false;button.removeAttribute("aria-busy");button.textContent=button.id==="homeRefreshBtn"?"↻ 更新股價":"更新股價";}
@@ -5097,14 +5232,16 @@ function refreshPortfolioQuotes(){
   });
   return quoteRefreshPending;
 }
+restoreQuotes();
+render();
 renderRealized();
 $("homeRefreshBtn").onclick=refreshPortfolioQuotes;
 $("refreshBtn").onclick=refreshPortfolioQuotes;
-$("csvBtn").onclick=()=>{const rows=[["排名","代號","名稱","已賣股數","平均成本價","平均賣出價","最新價格","價格來源","已實現損益","報酬率"],...realized.map((r,i)=>{const lp=livePrices[r.code],p=pricePayload.prices?.[r.code],px=Number(lp?.close??p?.close);return [i+1,r.code,r.name,r.qty,r.buy,r.sell,Number.isFinite(px)?px:"",lp?"即時":(p?.source?"收盤":""),r.pnl,r.ret+"%"]})],csv="\ufeff"+rows.map(x=>x.join(",")).join("\n"),a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));a.download="Pstock-realized.csv";a.click();URL.revokeObjectURL(a.href)};
+$("csvBtn").onclick=()=>{const rows=[["排名","代號","名稱","已賣股數","平均成本價","平均賣出價","最新價格","價格來源","已實現損益","報酬率"],...realized.map((r,i)=>{const {close:px,source}=portfolioSnapshot.quotes.get(r.code);return [i+1,r.code,r.name,r.qty,r.buy,r.sell,Number.isFinite(px)?px:"",source,r.pnl,r.ret+"%"]})],csv="\ufeff"+rows.map(x=>x.join(",")).join("\n"),a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));a.download="Pstock-realized.csv";a.click();URL.revokeObjectURL(a.href)};
 bindHoldingsSort();
 bindTradeDetail();
 bindPortfolioPrivacy();
-refreshPortfolioQuotes().then(loadPortfolioHistory);
+refreshPortfolioQuotes();
 if(new URLSearchParams(location.search).has("stock")) document.querySelector('[data-tab="trend"]').click();
 </script>
 </body>

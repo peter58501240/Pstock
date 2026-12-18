@@ -85,13 +85,15 @@ test('complete live card stays concise even when formal data missing',()=>{
 });
 
 test('home and inventory refresh share both quote requests and report outcomes', async()=>{await (async(html,assert)=>{
-  const source=html.slice(html.indexOf('let quoteRefreshPending=null;'),html.indexOf('renderRealized();\n$("homeRefreshBtn").onclick='));
+  const source=html.slice(html.indexOf('let quoteRefreshPending=null;'),html.indexOf('\nrestoreQuotes();'));
   const makeButton=id=>({id,disabled:false,textContent:"",attrs:{},setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}});
   const home=makeButton('homeRefreshBtn'), inventory=makeButton('refreshBtn'),status={textContent:""};
   const nodes={homeRefreshBtn:home,refreshBtn:inventory,quoteRefreshStatus:status};
   const build=new Function('$', 'let lastQuoteRefreshAt=null,holdings=[{code:"00935"}],portfolioHistory=null,mode="complete",calls=[0,0];let gate=null;'+
     'function portfolioDay(){return "2026-12-17"} function portfolioDailyChange(){return {total:1,covered:mode==="complete"?1:0,amount:mode==="complete"?100:null}} '+
     'async function loadClosingFallback(){calls[0]++;if(gate)await gate;if(mode!=="fail")lastQuoteRefreshAt=new Date()} '+
+    'const livePrices={},saveQuotes=()=>{},renderRealized=()=>{},loadPortfolioHistory=()=>{};let portfolioSnapshot;'+
+    'function render(){portfolioSnapshot={daily:portfolioDailyChange(),quotes:new Map(holdings.map(h=>[h.code,{retained:false}]))}}'+
     'async function loadRealtime(){calls[1]++;if(gate)await gate;} '+source+
     'return {refreshPortfolioQuotes,calls,setMode(v){mode=v},setGate(v){gate=v}};');
   const f=build(id=>nodes[id]);
@@ -103,3 +105,122 @@ test('home and inventory refresh share both quote requests and report outcomes',
   f.setGate(null);f.setMode("partial");await f.refreshPortfolioQuotes();assert.equal(status.textContent,"行情未齊");
   f.setMode("fail");await f.refreshPortfolioQuotes();assert.equal(status.textContent,"更新失敗");assert.deepEqual(f.calls,[3,3]);
 })(html,assert);});
+
+function part(a,b){
+  const i=html.indexOf(a),j=html.indexOf(b,i);
+  assert.ok(i>=0&&j>i,a);
+  return html.slice(i,j);
+}
+function dashboard(storage=new Map()){
+  const nodes={},get=id=>nodes[id]??={id,setAttribute(){},removeAttribute(){}};
+  const store={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
+  const items=[{code:'1111',qty:1,fallback:50},{code:'2222',qty:1,fallback:60}];
+  const src=part('let pricePayload=','let holdingsSort=')+
+    part('let portfolioSnapshot=','async function loadPortfolioHistory(')+
+    part('function renderRealized()','\nrestoreQuotes();')+
+    `let response={},ticks=[];
+     taipeiNowParts=()=>({year:'2026',month:'12',day:'16',hour:16,minute:0,weekday:'Wed'});
+     async function fetchJsonTimeout(url){
+       const val=url.includes('prices.json')?response:ticks;
+       if(!val)throw new Error('offline');
+       return url.includes('prices.json')?val:{data:val};
+     }
+     function render(){portfolioSnapshot=buildPortfolioSnapshot()}
+     function loadPortfolioHistory(){}
+     restoreQuotes();render();
+     return {get:()=>portfolioSnapshot,refresh:async (prices,live)=>{
+       response=prices;ticks=live;await refreshPortfolioQuotes();
+       return portfolioSnapshot;
+     }}`;
+  const run=new Function('$','localStorage','holdings','realized','nf','cls','pct','sign',src);
+  return {...run(get,store,items,[{code:'1111',buy:1,sell:1}],Intl.NumberFormat(),String,String,String),nodes};
+}
+function payload(a=110,b=125){
+  const prices={'1111':pair(a,day)};
+  if(b!=null)prices['2222']=pair(b,day);
+  return {prices,portfolio_daily:{trade_date:day,previous_date:prev,prices,
+    previous_prices:{1111:pair(100,prev),2222:pair(100,prev)},basis:'official_unadjusted_close'}};
+}
+const tick=(code,px,date=day)=>({'200010':code,'200026':px,'200031':100,'200007':Date.parse(date+'T13:30:00+08:00')});
+test('one snapshot for valuation, daily difference and realized quotes during partial close',async()=>{
+  const app=dashboard(),live=[tick('1111',102),tick('2222',120)];
+  let snap=await app.refresh(payload(110,null),live);
+  assert.equal(snap.daily.amount,22);
+  assert.deepEqual([...snap.quotes.values()].map(q=>q.close),[102,120]);
+  assert.match(app.nodes.realizedRows.innerHTML,/102\.00/);
+  snap=await app.refresh(payload(),live);
+  assert.equal(snap.daily.amount,35);
+  assert.deepEqual([...snap.quotes.values()].map(q=>q.close),[110,125]);
+  assert.match(app.nodes.realizedRows.innerHTML,/110\.00/);
+  assert.ok(part('$("csvBtn").onclick','bindHoldingsSort();').includes('portfolioSnapshot.quotes.get'));
+});
+test('offline refresh, reload, bad row and stale live quote cannot replace a verified pair',async()=>{
+  const cache=new Map(),app=dashboard(cache);
+  await app.refresh(payload(),[tick('1111',88,prev)]);
+  const offline=await app.refresh(null,null);
+  assert.equal(offline.daily.amount,35);
+  assert.equal(app.nodes.quoteRefreshStatus.textContent,'更新失敗');
+  const other=dashboard(cache);
+  assert.equal(other.get().daily.amount,35);
+  const snap=await other.refresh(payload(-5,null),[tick('1111',88,prev)]);
+  assert.equal(snap.quotes.get('1111').close,110);
+  assert.doesNotMatch(other.nodes.realizedRows.innerHTML,/即時/);
+});
+test('unverified timestamps, wrong symbols, duplicates and nonadjacent dates do not make a daily total',async()=>{
+  const app=dashboard(),p=payload();
+  p.portfolio_daily.previous_date='2026-12-14';
+  for(const q of Object.values(p.portfolio_daily.previous_prices))q.market_date='2026-12-14';
+  const snap=await app.refresh(p,[tick('1111',80),tick('1111',99),{...tick('2222',70),'0':'TWS:0000:STOCK'}]);
+  assert.equal(snap.daily.amount,null);
+  assert.equal(snap.quotes.get('1111').close,110);
+  const empty=await dashboard().refresh(null,[{...tick('1111',70),'200007':null}]);
+  assert.equal(empty.daily.amount,null);
+  assert.notEqual(empty.quotes.get('1111').close,70);
+});
+test('same-day last good ticks survive a timeout with an explicit retention label',async()=>{
+  const app=dashboard();
+  await app.refresh(null,[tick('1111',102),tick('2222',120)]);
+  const snap=await app.refresh(null,null);
+  assert.equal(snap.daily.amount,22);
+  assert.match(snap.quotes.get('1111').source,/上次報價/);
+});
+
+test('daily change uses the same per-position rounding as market value',async()=>{
+  const snap=await dashboard().refresh(payload(100.55,100.55),[]);
+  assert.equal(snap.daily.amount,2);
+});
+test('chart data rejects future, broken, missing-volume and conflicting tails while retaining real zeros',()=>{
+  const history={tickers:{}},cutoff='2026-12-16';
+  const api=new Function('historyPayload','pricePayload','chartCutoff','portfolioValidClose',
+    part('function checkedBars(','async function loadHistory(')+'return {installHistory,checkedBars}')(
+    history,payload(),()=>cutoff,(v,d)=>v?.market_date===d);
+  const b={date:day,open:110,high:112,low:108,close:110,volume:0};
+  const broken=[{date:'2026-02-31'},{date:'2026-12-17'},{volume:null},{low:111},{volume:0.25}];
+  assert.deepEqual(api.checkedBars([...broken.map(v=>({...b,...v})),b],cutoff),[b]);
+  const bars=Array.from({length:61},(_,i)=>({...b,date:new Date(Date.parse(day)-(60-i)*86400000).toISOString().slice(0,10)}));
+  const stale=api.installHistory('1111',{bars:[...bars.slice(0,-1),{...b,close:111}]});
+  assert.equal(stale.last_date,prev);
+  const fixed=api.installHistory('1111',{bars});
+  assert.equal(fixed.last_date,day);
+  assert.equal(api.installHistory('1111',stale),fixed);
+});
+test('preloading a symbol from another tab does not disable first visit controls',async()=>{
+  const nodes={},get=id=>nodes[id]??={dataset:{},value:'',options:[],addEventListener(){},
+    appendChild(o){this.options.push(o);if(!this.value)this.value=o.value}};
+  const src=part('function ensureTickerOption(','async function openChart(')+
+    part('async function initTrendTab()','let patternInitialized=')+
+    part('async function initPatternTab()','let fibInitialized=')+
+    'return {ensureTickerOption,initTrendTab,initPatternTab};';
+  const api=new Function('$','document','holdings','loadHistory','openChart',src)(
+    get,{createElement:()=>({})},[{code:'4919'}],async()=>{},async()=>{});
+  for(const tab of ['trend','pattern']){
+    api.ensureTickerOption(tab+'Ticker','2474','sample');
+    const visit=tab==='trend'?api.initTrendTab:api.initPatternTab;
+    await visit();await visit();
+    assert.equal(get(tab+'Ticker').value,'2474');
+    assert.equal(get(tab+'Ticker').options.length,2);
+    assert.equal(typeof get(tab+'Ticker').onchange,'function');
+    assert.equal(typeof get(tab+'LoadCodeBtn').onclick,'function');
+    assert.equal(typeof get(tab==='trend'?'zoomInBtn':'patternZoomInBtn').onclick,'function');
+  }
+});

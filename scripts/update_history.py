@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 import json
+import math
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+from run_screener import latest_closed_weekday
 
 SYMBOLS = {
     "00935": "野村臺灣新科技50",
@@ -47,6 +50,8 @@ def fetch_yahoo(symbol, suffix):
         err = (data.get("chart") or {}).get("error")
         raise RuntimeError(f"Yahoo no result: {err}")
     r = result[0]
+    if r.get("meta", {}).get("symbol") != f"{symbol}.{suffix}":
+        raise ValueError("Yahoo symbol mismatch")
     ts = r.get("timestamp") or []
     quote = ((r.get("indicators") or {}).get("quote") or [{}])[0]
     opens = quote.get("open") or []
@@ -61,7 +66,7 @@ def fetch_yahoo(symbol, suffix):
         for arr in (opens, highs, lows, closes, volumes):
             vals.append(arr[i] if i < len(arr) else None)
         o, h, l, c, v = vals
-        if None in (o, h, l, c):
+        if None in (o, h, l, c, v):
             continue
         day = datetime.fromtimestamp(t, TZ).strftime("%Y-%m-%d")
         rows.append({
@@ -70,41 +75,112 @@ def fetch_yahoo(symbol, suffix):
             "high": round(float(h), 4),
             "low": round(float(l), 4),
             "close": round(float(c), 4),
-            "volume": int(v or 0),
+            "volume": v,
         })
     if len(rows) < 120:
         raise RuntimeError(f"Only {len(rows)} rows")
     return rows
 
+def valid_bars(rows, cutoff):
+    """Keep only dated OHLCV candles, never turn missing volume into zero."""
+    out = {}
+    for b in rows:
+        try:
+            day = date.fromisoformat(b["date"]).isoformat()
+            if day > cutoff or day != b["date"]:
+                continue
+            o, h, low, c, v = (float(b[k]) for k in ("open", "high", "low", "close", "volume"))
+            if not all(map(math.isfinite, (o, h, low, c, v))) or v < 0 or not v.is_integer():
+                continue
+            if not (0 < low <= min(o, c) <= max(o, c) <= h):
+                continue
+            if day in out:
+                raise RuntimeError(f"duplicate candle: {day}")
+            out[day] = dict(date=day, open=o, high=h, low=low, close=c, volume=int(v))
+        except (TypeError, KeyError, ValueError):
+            continue
+    return [out[d] for d in sorted(out)]
+
+
+def fetch_finmind(code, cutoff):
+    query = urlencode({"dataset": "TaiwanStockPrice", "data_id": code,
+                       "start_date": date.fromisoformat(cutoff)-timedelta(days=800),
+                       "end_date": cutoff})
+    data = get_json("https://api.finmindtrade.com/api/v4/data?" + query, timeout=12)
+    if data.get("status") != 200:
+        raise RuntimeError("FinMind unavailable")
+    return [dict(date=b.get("date"), open=b.get("open"), high=b.get("max"), low=b.get("min"),
+                 close=b.get("close"), volume=b.get("Trading_Volume"))
+            for b in data.get("data", []) if str(b.get("stock_id")) == code]
+
+
+def chart_history(code, cutoff, daily, published):
+    # Choose a whole series, not an invented candle made from a closing price.
+    official = daily.get("prices", {}).get(code, {})
+    expected = official.get("close") if official.get("market_date") == cutoff else None
+    best, market, source = [], "台股", ""
+    def consider(rows, label, provider):
+        nonlocal best, market, source
+        bars = valid_bars(rows, cutoff)
+        if bars and expected and bars[-1]["date"] == cutoff and abs(bars[-1]["close"]-expected) > .005:
+            bars.pop()
+        if len(bars) >= 120 and (not best or bars[-1]["date"] > best[-1]["date"]):
+            best, market, source = bars, label, provider
+
+    for suffix, label in (("TW", "上市"), ("TWO", "上櫃")):
+        try:
+            consider(fetch_yahoo(code, suffix), label, "Yahoo Finance")
+            if best:
+                break
+        except Exception as exc:
+            print(f"{code}.{suffix} Yahoo: {type(exc).__name__}")
+    if not best or best[-1]["date"] < cutoff:
+        try:
+            consider(fetch_finmind(code, cutoff), market, "FinMind")
+        except Exception as exc:
+            print(f"{code} FinMind: {type(exc).__name__}")
+    if not best or best[-1]["date"] < cutoff:
+        try:
+            old = published().get(code, {})
+            consider(old.get("bars", []), old.get("market", market), "previous publication")
+        except Exception as exc:
+            print(f"{code} published: {type(exc).__name__}")
+    return best, market, source
+
+
 def main():
     tickers = {}
     errors = []
+    cutoff = latest_closed_weekday(datetime.now(TZ))
+    daily = json.loads(Path("data/prices.json").read_text(encoding="utf-8")).get("portfolio_daily", {})
+    old = {}
+    def published():
+        if "tickers" not in old:
+            old["tickers"] = {}
+            old["tickers"] = get_json("https://peter58501240.github.io/Pstock/data/history.json",
+                                      timeout=12).get("tickers", {})
+        return old["tickers"]
+
     for code, name in SYMBOLS.items():
-        rows = None
-        market = None
-        last_error = None
-        for suffix, label in (("TW", "上市"), ("TWO", "上櫃")):
-            try:
-                rows = fetch_yahoo(code, suffix)
-                market = label
-                break
-            except Exception as e:
-                last_error = f"{suffix}: {type(e).__name__}: {e}"
+        rows, market, source = chart_history(code, cutoff, daily, published)
         if rows:
+            if rows[-1]["date"] < cutoff:
+                errors.append(f"{code}: 截至 {rows[-1]['date']}，目標 {cutoff}")
             tickers[code] = {
                 "name": name,
                 "market": market,
+                "source": source,
                 "bars": rows,
                 "last_date": rows[-1]["date"],
             }
-            print(f"{code} {name}: {len(rows)} bars ({market})")
+            print(f"{code} {name}: {len(rows)} bars ({market}, {source}, {rows[-1]['date']})")
         else:
-            errors.append(f"{code}: {last_error}")
-            print(f"WARNING {code}: {last_error}")
+            errors.append(f"{code}: 無可核對的日 K")
 
     payload = {
         "updated_at": datetime.now(TZ).isoformat(timespec="seconds"),
-        "source": "Yahoo Finance daily OHLCV",
+        "source": "Daily OHLCV (per ticker)",
+        "expected_date": cutoff,
         "tickers": tickers,
         "errors": errors,
     }

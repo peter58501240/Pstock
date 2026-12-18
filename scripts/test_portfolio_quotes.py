@@ -119,4 +119,37 @@ class PortfolioTests(unittest.TestCase):
             return d
         with self.assertRaises(ValueError):previous_session(DAY,disagree)
 
+class ChartFallbackTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import date, timedelta
+        self.rows = [dict(date=str(date(2026, 12, 17)-timedelta(days=n)), open=98,
+                          high=102, low=96, close=100, volume=1000) for n in range(120, -1, -1)]
+
+    def choose(self, yahoo, finmind, saved=None):
+        from unittest.mock import patch
+        import update_history as h
+        daily = {"prices": {"1234": {"market_date": "2026-12-17", "close": 100}}}
+        with patch.object(h, "fetch_yahoo", return_value=yahoo), patch.object(
+                h, "fetch_finmind", return_value=finmind) as backup:
+            result = h.chart_history("1234", "2026-12-17", daily,
+                                     lambda: {"1234": {"bars": saved or []}})
+            return result, backup.call_count
+
+    def test_missing_or_conflicting_close_uses_checked_daily_bars(self):
+        for rows in (self.rows[:-1], self.rows[:-1]+[dict(self.rows[-1], close=99)]):
+            (out, _, source), calls = self.choose(rows, self.rows)
+            self.assertEqual((source, out[-1]["close"], calls), ("FinMind", 100, 1))
+        self.assertEqual(self.choose(self.rows, [])[1], 0)
+
+    def test_prior_publication_and_no_future_or_missing_volume(self):
+        import update_history as h
+        missing = self.rows[:-1]+[dict(self.rows[-1], volume=None),
+                                 dict(self.rows[-1], date="2026-12-18")]
+        (out, _, source), _ = self.choose(missing, [], self.rows)
+        self.assertEqual((source, out[-1]["date"]), ("previous publication", "2026-12-17"))
+        (out, _, _), _ = self.choose(missing, [])
+        self.assertEqual(out[-1]["date"], "2026-12-16")
+        self.assertEqual(h.valid_bars([dict(self.rows[-1], volume=0)], "2026-12-17")[0]["volume"], 0)
+
+
 if __name__=="__main__":unittest.main()
