@@ -3,13 +3,11 @@
 個人台股投資儀表板。
 
 ## GitHub Pages 部署方式
-請使用最簡單的分支部署，不使用 GitHub Actions：
+正式站由 GitHub Actions 的 **Deploy Pstock to GitHub Pages** 工作流程部署，不使用分支直接部署。
 
-1. 進入 **Settings → Pages**
-2. **Build and deployment → Source** 選 **Deploy from a branch**
-3. **Branch** 選 **main**
-4. **Folder** 選 **/(root)**
-5. 按 **Save**
+- 正式來源：`main` 分支。工作流程設定與排程見 [`.github/workflows/pages.yml`](.github/workflows/pages.yml)。
+- 手動部署：到 **Actions → Deploy Pstock to GitHub Pages → Run workflow**，選擇 `main`。
+- 發布後在 **Actions** 核對 `deploy` 成功，再開啟正式站確認顯示的是預期版本。
 
 部署網址：
 
