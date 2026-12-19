@@ -101,7 +101,7 @@ def describe_plan(item, is_swing, price, atr, bars):
     if breakout:
         floor = max(floor, p["trigger"])
     no_room = floor*(1+SLIP) > cap or (breakout and level*(1+SLIP) >= cap)
-    review = item.get("action_day")
+    review = item.get("action_day") or item.get("gap_day")
     opening = open_range(floor, cap, not is_swing and breakout) if confirmed and not review else None
     above_cap = price > cap
     near = (not confirmed and not no_room and state in ("等待回踩", "等待觸發", "等待收盤確認")
@@ -154,7 +154,10 @@ def describe_plan(item, is_swing, price, atr, bars):
     if not is_swing and target is None and not no_room:
         near = False
         label, action = "風控待核", "壓力未知，無法核對盈虧比"
-    if review:
+    if item.get("gap_day"):
+        label = "事件來源待核"
+        action = f"{review} {item['gap_reason']}涉及未核實價位，事件來源待核"
+    elif review:
         label = "公司行動待核"
         action = f"{review} {item['action_kind']}，原價位待核，暫停判定"
 
@@ -169,7 +172,8 @@ def describe_plan(item, is_swing, price, atr, bars):
                 touched=item.get("touched"), rebuilt=item.get("rebuilt", False),
                 stage="review" if review else "blocked" if no_room else "confirmed" if confirmed else "near" if near else "wait",
                 elapsed=item.get("elapsed"), incomplete=item.get("incomplete", False),
-                action_day=review, action_kind=item.get("action_kind"), opening=opening, slip_pct=SLIP*100,
+                action_day=item.get("action_day"), action_kind=item.get("action_kind"),
+                gap_day=item.get("gap_day"), opening=opening, slip_pct=SLIP*100,
                 above_cap=above_cap if not review else None,
                 reference_gap_pct=None if review else round(100*(price/reference-1), 2),
                 stop_gap_pct=None if review else round(100*(price-stop)/price, 2),
@@ -231,7 +235,28 @@ def track(x, previous):
     return {"signature": signature, "stage": x["stage"], "rank": x["rank"]}
 
 
-def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(), actions=None):
+def annotate_notices(x, notices):
+    """Display only: never change ranking, the frozen plan or the close signal."""
+    if notices is None or not x["plans"]:
+        return
+    market = notices["markets"].get(x["market"], {})
+    sessions = notices["sessions"]
+    event = market.get("dates", {}).get(x["code"])
+    x["notice_asof"] = notices["observed_at"]
+    x["notice_checked"] = bool(market.get("ok") and sessions)
+    if not event:
+        return
+    x["notice_day"] = event
+    if x["stage"] == "confirmed" and (not sessions or event == sessions[0]):
+        x["open_review"] = True
+        for p in x["plans"]:
+            if p["stage"] == "confirmed":
+                p["opening"] = None
+                p["action"] = ("收盤已超出原風控上限，" if p.get("above_cap") else "") + "收盤確認保留，原開盤區間待核"
+        x["next"] = x["plans"][0]["action"]
+
+
+def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(), actions=None, notices=None):
     # Never compare to the future, an earlier build of today, or a stale session.
     dates = sorted({d for d in calendar if d < day})[-9:]
     history = {d: snapshots[d] for d in dates if d in snapshots}
@@ -252,6 +277,7 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(),
             origins["plans"][stock["market"] + ":" + stock["code"]] = pending
         routes.extend(plan_tracker.follow(stock, bars, dates, history, eligible_at, actions))
         reasons = classify(x, s, routes, rejected, bars)
+        annotate_notices(x, notices)
         if x["stage"] != "confirmed":
             blocked.update(sorted(reasons.union(diagnostic)))
         rows.append(x)
@@ -261,13 +287,14 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(),
     # A confirmed setup outside the visible top 50 must still be discoverable.
     signals = [x for x in rows if x["stage"] == "confirmed"]
     nearby = [x for x in rows if x["stage"] == "near"]
-    tracking = [x for x in rows if any(p["origin"] or p["stage"] == "blocked" for p in x["plans"])]
+    tracking = [x for x in rows if x.get("notice_day") or any(p["origin"] or p["stage"] == "blocked" for p in x["plans"])]
     for stock, bars in follow_only:
         carried = plan_tracker.follow(stock, bars, dates, history, eligible_at, actions)
         if not carried:
             continue
         x = features(stock, bars)
         classify(x, None, carried, [], bars)
+        annotate_notices(x, notices)
         x.update(rank=None, update="今日未入掃描池")
         tracking.append(x)
         if x["stage"] == "confirmed":

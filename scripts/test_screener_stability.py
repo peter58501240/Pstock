@@ -258,9 +258,9 @@ def plan_test():
     assert tracker.advance(wait, prior, [bars[0]]*4 + [bars[1]], False)["is_confirmed"]
     assert tracker.advance(wait, prior, [bars[0]]*5 + [bars[1]], False) is None
     assert tracker.advance(wait, prior, [bars[1]], False)["is_confirmed"] is False
-    frozen = {original: {"lab_origins": {"markets": ["上櫃"], "plans": {"上櫃:2200": [wait]}}}}
+    frozen = {original: {"summary":{"day":original}, "lab_origins": {"markets": ["上櫃"], "plans": {"上櫃:2200": [wait]}}}}
     dates = [original, bars[0][0]]
-    found = tracker.follow(stock, prior+bars, dates, frozen, lambda *_:False)
+    found = tracker.follow(stock, prior+bars, dates, frozen, lambda *_:False, lambda *_:({},None))
     assert len(found)==1 and not found[0]["rebuilt"] and found[0]["is_confirmed"]
     assert tracker.follow(stock, prior+bars[1:], dates, frozen, lambda *_:False)==[]
     x = watch.features(stock, prior+bars)
@@ -295,7 +295,34 @@ def plan_test():
     verified = tracker.follow(stock,prior+bars,dates,frozen,lambda *_:False,index)
     assert verified[0]["is_confirmed"] and not verified[0]["incomplete"]
     unknown = tracker.action_index({}, {}, {})
-    assert tracker.follow(stock,prior+bars,dates,frozen,lambda *_:False,unknown)[0]["incomplete"]
+    unverified = tracker.follow(stock,prior+bars,dates,frozen,lambda *_:False,unknown)[0]
+    assert unverified["gap_reason"] == "首次回踩" and not unverified["is_confirmed"]
+    outage = tracker.action_index({}, {market:{"parsed_windows":1,
+        "errors":[{"start":event_day, "end":event_day}]}}, clean)
+    uncertain = tracker.follow(stock,prior+bars,dates,frozen,lambda *_:False,outage)
+    assert uncertain[0]["gap_reason"] == "收盤確認" and uncertain[0]["touched"] == bars[0][0]
+    watch.classify(x,None,uncertain,[],prior+bars)
+    assert x["stage"] == "wait" and x["needs_review"] and x["plans"][0]["opening"] is None
+    assert x["plans"][0]["label"] == "事件來源待核" and not x["plans"][0]["action_day"]
+    assert tracker.advance(wait,prior,bars+[later],False,gap_from=later[0]) is None
+    # Dot's paired counterexample: the identical low must not delete the plan
+    # on a missing feed or be stored as proof of a corporate action.
+    old = dict(wait,execution_plan=dict(p,stop=99.5,reference=100,support=99.8,
+                                      trigger=101,ceiling=101,target=105))
+    prev = prior[:-1]+[[original,100,101,100,100,1000000]]
+    down = [[bars[0][0],99.2,99.7,99.1,99.4,1000000]]
+    assert tracker.advance(old,prev,down,False) is None
+    assert tracker.advance(old,prev,down,False,{bars[0][0]:"息"})["action_kind"] == "息"
+    lost = tracker.advance(old,prev,down,False,gap_from=original)
+    assert lost["gap_reason"] == "觸及失敗線" and not lost["is_confirmed"]
+    quiet = [[bars[0][0],48,49,48,48.2,1000000]]
+    assert not tracker.advance(wait,prior,quiet,False,gap_from=original).get("gap_day")
+    report, saved = watch.build([],event_day,dates,frozen,eligible_at=lambda *_:False,
+                                follow_only=[(stock,prior+bars)],actions=outage)
+    assert report["tracking"][0]["needs_review"] and not report["signals"] and not saved[event_day]["events"]
+    restored, _ = watch.build([],event_day,dates,saved,eligible_at=lambda *_:False,
+                              follow_only=[(stock,prior+bars)],actions=index)
+    assert restored["signals"][0]["plans"][0]["opening"]
     for official, basis in (({market:{(code,event_day):{"kind":"息"}}},clean),
                             ({}, {code:({}, {event_day}, True)})):
         index = tracker.action_index(official, sources, basis)
@@ -311,6 +338,38 @@ def plan_test():
         watch.classify(x,None,held+[ok],[],prior+bars)
         assert x["stage"] == "confirmed" and x["needs_review"]
     assert tracker.advance(wait,prior,bars+[later],False,{later[0]:"息"}) is None
+
+
+def notice_test(rs):
+    import daily_watch as watch
+    now = datetime(2026,12,19,12,tzinfo=rs.TZ)
+    def feed(url, **kw):
+        if "holidaySchedule" in url:
+            return dict(stat="ok", queryYear=2026, fields=["日期","名稱"],
+                        data=[["2026-12-25","行憲紀念日"], ["2026-12-21","開始交易日"]])
+        if "twse" in url:
+            return [dict(Code="1111",Date=d) for d in ["1151218","1151223","1151221","1151230"]]
+        return [dict(SecuritiesCompanyCode="2222",ExRrightsExDividendDate="1151228")]
+    with patch.object(rs,"get_json",side_effect=feed) as request:
+        assert not rs.upcoming_notices("2026-12-17",now)["markets"]
+        request.assert_not_called()
+        n = rs.upcoming_notices("2026-12-18",now)
+    assert n["sessions"] == ["2026-12-"+d for d in ("21","22","23","24","28","29")]
+    assert n["markets"]["上市"]["dates"] == {"1111":"2026-12-21"}
+    assert n["markets"]["上櫃"]["dates"] == {"2222":"2026-12-28"}
+    with patch.object(rs,"get_json",side_effect=lambda url,**kw:
+                      [] if "tpex" in url else feed(url)):
+        partial = rs.upcoming_notices("2026-12-18",now)
+        assert not partial["markets"]["上櫃"]["ok"] and partial["markets"]["上市"]["ok"]
+    for market,code in [("上市","1111"),("上櫃","2222")]:
+        plan = dict(stage="confirmed", opening=[99,100], action="check")
+        x = dict(plans=[plan], market=market, code=code, stage="confirmed")
+        watch.annotate_notices(x,n)
+        assert x["stage"] == "confirmed" and x["notice_checked"]
+        if market == "上市":
+            assert x["open_review"] and plan["opening"] is None and "待核" in x["next"]
+        else:
+            assert not x.get("open_review") and plan["opening"] == [99,100]
 
 
 def watch_test(rs):
@@ -348,6 +407,7 @@ def run_self_test(rs, preview_dir=None):
     replay functions are stubbed so this is not a market scan or six-round replay.
     """
     plan_test()
+    notice_test(rs)
     watch_test(rs)
     good, _ = run_fixture(rs, fail_replay=False)
     assert len(good["daily_watch"]["candidates"]) == 12

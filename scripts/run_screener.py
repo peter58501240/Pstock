@@ -470,6 +470,82 @@ def official_action_date(value):
         return None
 
 
+NOTICE_FEEDS = {
+    "上市": ("https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL", "Code", "Date"),
+    "上櫃": ("https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost",
+             "SecuritiesCompanyCode", "ExRrightsExDividendDate"),
+}
+
+
+def planned_sessions(day, count):
+    """Scheduled exchange sessions for notices only, not historical bars."""
+    cursor = datetime.fromisoformat(day).date()
+    holidays, sessions = {}, []
+    for _ in range(count + 30):
+        cursor += timedelta(days=1)
+        if cursor.weekday() >= 5:
+            continue
+        year = cursor.year
+        if year not in holidays:
+            data = get_json("https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule"
+                            f"?response=json&date={year}0101", attempts=1, timeout=8)
+            if (data.get("stat") != "ok" or str(data.get("queryYear")) != str(year)
+                    or not data.get("data") or data["fields"][:2] != ["日期", "名稱"]):
+                raise ValueError("unverified holiday schedule")
+            holidays[year] = set()
+            for row in data["data"]:
+                d = official_action_date(row[0])
+                if not d:
+                    raise ValueError("invalid holiday date")
+                if not any(s in row[1] for s in ("開始交易", "最後交易")):
+                    holidays[year].add(d)
+        if cursor.isoformat() not in holidays[year]:
+            sessions.append(cursor.isoformat())
+            if len(sessions) == count:
+                return sessions
+    raise ValueError("incomplete schedule")
+
+
+def upcoming_notices(day, now):
+    """Latest bulletin as seen at build time, never evidence for past signals."""
+    from opportunity_validation import CONFIRM_DAYS
+    result = dict(observed_at=None, sessions=[], markets={})
+    if day != latest_closed_weekday(now):
+        return result
+    try:
+        sessions = planned_sessions(day, CONFIRM_DAYS + 1)
+    except Exception as exc:
+        result["calendar_error"] = str(exc)[:120]
+        return result
+    if sessions[0] <= now.date().isoformat() and now.hour >= 9:
+        return result
+    result.update(observed_at=now.isoformat(timespec="seconds"), sessions=sessions)
+    for market, (url, symbol, date_field) in NOTICE_FEEDS.items():
+        dates = {}
+        status = result["markets"][market] = dict(ok=False, dates=dates)
+        try:
+            rows = get_json(url, attempts=1, timeout=8)
+            if not isinstance(rows, list) or not rows:
+                raise ValueError("empty bulletin")
+            bad = 0
+            for row in rows:
+                if not isinstance(row, dict) or not row.get(symbol):
+                    bad += 1
+                    continue
+                code = str(row[symbol]).strip()
+                if not re.fullmatch(r"[1-9]\d{3}", code):
+                    continue
+                d = official_action_date(row.get(date_field))
+                if not d:
+                    bad += 1
+                elif d in sessions:
+                    dates[code] = min(d, dates.get(code, d))
+            status.update(ok=not bad, rejected=bad)
+        except Exception as exc:
+            status["error"] = str(exc)[:120]
+    return result
+
+
 def official_action_request(market, begin, finish):
     """TWSE and TPEx use distinct start-date query keys."""
     if market=="上市":
@@ -1300,8 +1376,12 @@ def run():
                     history.get(stock["code"], []), daily_calendar, trade_day, min_bars=MIN_BARS)
                 if status == "ready":
                     follow_only.append((stock, tail))
+            notices = report["upcoming_notices"] = upcoming_notices(trade_day, datetime.now(TZ))
+            print("Upcoming notices:", {m:(v["ok"], len(v["dates"])) for m,v in notices["markets"].items()},
+                  notices["sessions"], flush=True)
             report["daily_watch"], watch_history = daily_watch.build(
                 lab_inputs, trade_day, daily_calendar, watch_history,
+                notices=notices,
                 eligible_at=eligible_at, follow_only=follow_only,
                 actions=plan_tracker.action_index(official, sources, all_basis,
                                                   watch_history.get(trade_day, {}).get("events")))

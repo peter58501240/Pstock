@@ -97,12 +97,14 @@ function pickHtml(x){
  '<span class="badge '+e(x.stage)+'">'+e(badge)+'</span></div>'+
  '<div class="reason">'+e(plan?.origin?ref:(x.today||x.update)+' ｜ '+ref)+' ｜ '+e(x.reason)+'</div>'+
  (plan?timeline(plan):"")+
- (x.needs_review&&plan?.stage!=="review"?'<div class="caution">另有跨日計畫遇公司行動，原價位待核</div>':'')+
- '<div'+(warning?' class="caution"':'')+'><b>'+e(x.next)+'</b>'+(plan?.stage==="review"?'':' · '+(plan?"失敗線 ":"跌破近五日低點需重評 ")+fmt(x.invalid,plan?3:2))+'</div>'+
+ (x.needs_review&&plan?.stage!=="review"?'<div class="caution">另有跨日計畫：'+e([...new Set(x.plans.filter(p=>p.stage==="review").map(p=>p.label))].join("、"))+'</div>':'')+
+ (x.notice_day?'<div class="caution">除權息預告 '+e(x.notice_day)+(x.open_review?' · 次日開盤前請核對新基準':' · 生效前請重核原價位')+'</div>':'')+
+ '<div'+(warning?' class="caution"':'')+'><b>'+e(x.next)+'</b>'+(plan?.stage==="review"||x.open_review?'':' · '+(plan?"失敗線 ":"跌破近五日低點需重評 ")+fmt(x.invalid,plan?3:2))+'</div>'+
  '<details><summary>觀察分 '+fmt(x.score,1)+' · '+(x.plans.length?x.plans.length+' 套計畫':'查看依據')+'</summary>'+
  '<div class="details">'+e(x.market)+' · '+e(x.position)+' ｜ 20 日漲跌 '+percent(x.ret*100)+'<br>'+
  (x.parts?['月線方向','低點變化','相對強弱','量能'].map((k,i)=>k+' '+fmt(x.parts[i],1)).join(' ／ ')+
  '<br>乖離扣 '+fmt(x.heat,1)+' 分 · 扣分前第 '+x.raw_rank+' 名':'延續先前計畫，不列入今日排名')+'</div>'+
+ (x.notice_checked===undefined?'':'<div class="muted">'+(x.notice_checked?(x.notice_day?'除權息預告日 '+e(x.notice_day):'未查到近期除權息預告，不代表沒有事件'):'除權息預告未完整核實')+(x.notice_asof?' · 查詢 '+e(x.notice_asof):'')+'</div>')+
  (x.plans.map(planHtml).join("")||'<div class="details">兩套策略均未形成交易計畫，近五日低點只供觀察。</div>')+
  '</details></div></article>';
 }
@@ -118,7 +120,8 @@ function diagnostics(sessions){
  '<details class="diag"><summary>排名、接近與確認怎麼看？</summary><p>只採交易日連續、量價通過初篩的股票。月線五日變化、近五日低點相對前十日、20 日報酬在掃描池的排名、20 日上漲日成交量占漲跌日總量，各 25 分。前兩項以一個 ATR 為尺度。超出十日線 7% 或月線 8% 的部分只扣一次，每 ATR 扣 5 分，最多 10 分。</p>'+
  '<p>日線波段每日重判。交易機會的有效計畫另追蹤後五個交易日，先檢查是否觸及失敗線，再依原計畫核對回踩或突破。無原快照時以截至計畫日的資料重建。任一路徑確認優先，收盤確認不等於次日可成交。</p>'+
  '<p>距參考價或觸發價在 1 ATR 且 3% 內才可能列為接近。等待回踩、等待轉強與僅差突破分列；進場區間不成立的計畫可在「跨日與風控」查看，不列為接近。兩個原策略分頁只列當日計畫。</p>'+
- '<p>建案後遇已知除權息、分割或合併，該跨日計畫暫停判定，不調整原價。距失敗線以收盤為分母。開盤區間按普通股升降單位及模型滑價試算，尚未檢查次日漲跌停與流動性。</p></details>';
+ '<p>建案後遇已知除權息、分割或合併，舊計畫不再沿用，需另立新計畫。事件來源缺漏時，涉及回踩、確認或跌破的計畫先保留待核；來源補齊後依原期限重判，不補成交。</p>'+
+ '<p>預告只反映查詢時看到的未來 6 個預定交易日（含確認後開盤），不回填歷史。次日預告除權息時保留收盤確認，原開盤區間待核。距失敗線以收盤為分母。開盤區間按普通股升降單位及模型滑價試算，尚未檢查次日漲跌停與流動性。</p></details>';
 }
 function marketScope(p){const d=p.market_dates||{},day=p.market_date;return {full:!!day&&d["上市"]===day&&d["上櫃"]===day,markets:["上市","上櫃"].filter(m=>!!day&&d[m]===day)}}
 function render(){

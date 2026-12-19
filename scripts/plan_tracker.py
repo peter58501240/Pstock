@@ -8,9 +8,8 @@ def action_index(official, sources, basis, remembered=None):
     def lookup(stock, origin, end):
         market, code = stock["market"], stock["code"]
         source = sources.get(market, {})
-        incomplete = not source.get("parsed_windows") or any(
-            window["start"] <= end and window["end"] > origin
-            for window in source.get("errors", []))
+        gaps = [window["start"] for window in source.get("errors", [])
+                if window["start"] <= end and window["end"] > origin]
         _, splits, valid = basis.get(code, ({}, set(), False))
         events = {d:kind for d,kind in (remembered or {}).get(market+":"+code, {}).items()
                   if origin < d <= end}
@@ -20,7 +19,10 @@ def action_index(official, sources, basis, remembered=None):
         for day in splits:
             if origin < day <= end:
                 events[day] = "分割／合併"
-        return events, incomplete or not valid
+        # A later outage must not bring an already closed plan back to life.
+        if not source.get("parsed_windows") or not valid:
+            gaps.append(origin)
+        return events, min(gaps, default=None)
     return lookup
 
 
@@ -29,7 +31,7 @@ def pending(routes):
             if not item["is_confirmed"] and item["execution_plan"]["target"] is not None]
 
 
-def advance(item, prior, future, rebuilt, events=None, incomplete=False):
+def advance(item, prior, future, rebuilt, events=None, gap_from=None):
     """Return only plans still pending or first confirmed on the report date."""
     if not 1 <= len(future) <= CONFIRM_DAYS:
         return None
@@ -38,6 +40,7 @@ def advance(item, prior, future, rebuilt, events=None, incomplete=False):
     pullback = item["state"] == "等待回踩"
     touch = None
     for i, b in enumerate(future, 1):
+        incomplete = bool(gap_from and b[0] >= gap_from)
         # Check before the day's low/close. Do not resurrect a plan that
         # already failed or confirmed on a session before the event.
         event = min((d for d in events or {} if d <= b[0]), default=None)
@@ -47,6 +50,19 @@ def advance(item, prior, future, rebuilt, events=None, incomplete=False):
                         action_kind=events[event], incomplete=incomplete)
         result, touched = follow_close(item["execution_plan"], pullback,
                                        touch is not None, b, prev, volumes)
+        # Don't commit a price-driven change on an unverifiable basis. This is
+        # NOT an event: re-evaluate from the frozen plan when evidence returns.
+        if incomplete and (result != "pending" or (touched and not touch)):
+            # A gap must not erase a known later event from the plan's history.
+            known = min((d for d in events or {} if d <= future[-1][0]), default=None)
+            if known:
+                return dict(item, origin=prior[-1][0], touched=touch, rebuilt=rebuilt,
+                            elapsed=len(future), is_confirmed=False, action_day=known,
+                            action_kind=events[known], incomplete=True)
+            return dict(item, origin=prior[-1][0], touched=touch, rebuilt=rebuilt,
+                        elapsed=len(future), is_confirmed=False, incomplete=True,
+                        gap_day=b[0], gap_reason={"confirmed":"收盤確認",
+                        "invalidated":"觸及失敗線", "pending":"首次回踩"}[result])
         if result == "invalidated" or (result == "confirmed" and i < len(future)):
             return None
         if touched and not touch:
@@ -87,13 +103,13 @@ def follow(stock, bars, dates, history, eligible_at, actions=None):
             rebuilt = True
         if not routes:
             continue
-        events, incomplete = actions(stock, day, bars[-1][0]) if actions else ({}, True)
+        events, gap_from = actions(stock, day, bars[-1][0]) if actions else ({}, day)
         for session in dates[len(dates)-offset+1:]:
             for d, kind in history.get(session, {}).get("events", {}).get(key, {}).items():
                 if day < d <= bars[-1][0]:
                     events.setdefault(d, kind)
         for item in routes:
-            active = advance(item, prior, future, rebuilt, events, incomplete)
+            active = advance(item, prior, future, rebuilt, events, gap_from)
             if active:
                 live.append(active)
     return live
