@@ -27,6 +27,7 @@ h1{font-size:27px;letter-spacing:.02em}
 .rank{font-size:17px;color:#42648d;font-weight:750;font-variant-numeric:tabular-nums}
 .ticker{font-size:18px;color:#152b47}
 .badge{font-weight:700;font-size:13px;border-radius:7px;padding:3px 9px;background:#eff3f8;color:#526782}
+.caution{color:#913e12;background:#fff1dd;border-left:3px solid #db882d;padding:6px 10px;margin:5px 0}
 .near{background:#fff2d9;color:#93550c}
 .confirmed{background:#ddf7ed;color:#04644b}
 .reason{margin:5px 0;color:#4f6178}
@@ -74,24 +75,30 @@ const rr=value=>Number.isFinite(value)?fmt(value)+"R":"未能估算";
 function timeline(p){
  if(!p.origin)return "";
  return '<div class="muted">'+e(p.origin)+(p.rebuilt?" 建立（歷史重建）":" 建立")+
-  (p.touched?" → "+e(p.touched)+" 回踩":"")+(p.stage==="confirmed"?" → "+e(payload.market_date)+" 收盤確認":"")+'</div>';
+  (p.touched?" → "+e(p.touched)+" 回踩":"")+(p.stage==="confirmed"?" → "+e(payload.market_date)+" 第 "+e(p.elapsed)+" 個交易日確認":"")+'</div>';
 }
 function planHtml(p){
- return '<div class="details"><b>'+e(p.source)+' · '+e(p.setup)+' ｜ '+e(p.label||p.state)+'</b>'+timeline(p)+
- '<div>'+e(p.action)+'，失敗線 '+fmt(p.stop,3)+'</div>'+
- '<div>'+(p.pullback?"回踩支撐 "+fmt(p.support,3):"觸發 "+fmt(p.trigger,3))+' ｜ 參考 '+fmt(p.reference,3)+' ｜ 風控上限 '+fmt(p.ceiling,3)+'</div>'+
- '<div>壓力 '+fmt(p.target,3)+' ｜ 參考價盈虧比 '+rr(p.rr)+' ｜ 收盤盈虧比 '+rr(p.close_rr)+'</div>'+
+ const title='<div class="details"><b>'+e(p.source)+' · '+e(p.setup)+' ｜ '+e(p.label||p.state)+'</b>'+timeline(p);
+ if(p.stage==="review")return title+'<div class="caution">'+e(p.action)+'</div>原計畫（未換算）｜參考 '+fmt(p.reference,3)+' · 失敗線 '+fmt(p.stop,3)+'</div>';
+ const opening=p.opening?.length?'<div>次日開盤價檢查範圍 '+fmt(p.opening[0])+'～'+fmt(p.opening[1])+'（模型計入 '+percent(p.slip_pct)+' 買進滑價，非成交保證）</div>':'';
+ return title+'<div>'+e(p.action)+'，失敗線 '+fmt(p.stop,3)+'</div>'+
+ '<div>'+(p.pullback?"回踩支撐 "+fmt(p.support,3):"觸發 "+fmt(p.trigger,3))+' ｜ 參考 '+fmt(p.reference,3)+' ｜ 含滑價上限 '+fmt(p.ceiling,3)+'</div>'+opening+
+ '<div>收盤相對參考價 '+(p.reference_gap_pct>0?"+":"")+percent(p.reference_gap_pct)+' ｜ 距失敗線 '+percent(p.stop_gap_pct)+'</div>'+
+ '<div>壓力 '+fmt(p.target,3)+' ｜ 參考價盈虧比 '+rr(p.rr)+' ｜ 收盤盈虧比 '+rr(p.close_rr)+'（未扣稅費）</div>'+
+ (p.origin?'<small>'+(p.incomplete?'公司行動來源未完整核實':'未查到已知公司行動，不代表沒有事件')+'</small>':'')+
  '<div>收盤距失敗線 '+fmt(p.risk_atr)+' ATR ｜ 實際成交價未定</div></div>';
 }
 function pickHtml(x){
  const plan=x.plans[0],ref=plan?plan.source+" · "+plan.setup:x.position;
- const badge=plan?.label&&(x.stage!=="wait"||plan.stage==="blocked")?plan.label:stages[x.stage];
+ const badge=plan?.label&&(x.stage!=="wait"||["blocked","review"].includes(plan.stage))?plan.label:stages[x.stage];
+ const warning=plan?.stage==="review"||(x.stage==="confirmed"&&(plan.above_cap||!plan.opening?.length||x.close>plan.opening[1]||x.close<plan.opening[0]));
  return '<article class="pick"><div class="rank">'+(x.rank==null?"—":String(x.rank).padStart(2,"0"))+'</div><div>'+
  '<div class="line"><div><a class="ticker" href="index.html?stock='+encodeURIComponent(x.code)+'">'+e(x.name)+' '+e(x.code)+' ↗</a>　'+fmt(x.close)+' <small>'+(x.change>0?"+":"")+percent(x.change)+'</small></div>'+
  '<span class="badge '+e(x.stage)+'">'+e(badge)+'</span></div>'+
- '<div class="reason">'+e(x.today||x.update)+' ｜ '+e(x.reason)+' ｜ '+e(ref)+'</div>'+
+ '<div class="reason">'+e(plan?.origin?ref:(x.today||x.update)+' ｜ '+ref)+' ｜ '+e(x.reason)+'</div>'+
  (plan?timeline(plan):"")+
- '<b>'+e(x.next)+'</b> · '+(plan?"失敗線 ":"跌破近五日低點需重評 ")+fmt(x.invalid,plan?3:2)+
+ (x.needs_review&&plan?.stage!=="review"?'<div class="caution">另有跨日計畫遇公司行動，原價位待核</div>':'')+
+ '<div'+(warning?' class="caution"':'')+'><b>'+e(x.next)+'</b>'+(plan?.stage==="review"?'':' · '+(plan?"失敗線 ":"跌破近五日低點需重評 ")+fmt(x.invalid,plan?3:2))+'</div>'+
  '<details><summary>觀察分 '+fmt(x.score,1)+' · '+(x.plans.length?x.plans.length+' 套計畫':'查看依據')+'</summary>'+
  '<div class="details">'+e(x.market)+' · '+e(x.position)+' ｜ 20 日漲跌 '+percent(x.ret*100)+'<br>'+
  (x.parts?['月線方向','低點變化','相對強弱','量能'].map((k,i)=>k+' '+fmt(x.parts[i],1)).join(' ／ ')+
@@ -110,7 +117,8 @@ function diagnostics(sessions){
  Object.entries(d.blocked).map(([k,v])=>e(k)+' '+v+' 檔').join(' ／ ')+'</details>').join("")+'</details>'+
  '<details class="diag"><summary>排名、接近與確認怎麼看？</summary><p>只採交易日連續、量價通過初篩的股票。月線五日變化、近五日低點相對前十日、20 日報酬在掃描池的排名、20 日上漲日成交量占漲跌日總量，各 25 分。前兩項以一個 ATR 為尺度。超出十日線 7% 或月線 8% 的部分只扣一次，每 ATR 扣 5 分，最多 10 分。</p>'+
  '<p>日線波段每日重判。交易機會的有效計畫另追蹤後五個交易日，先檢查是否觸及失敗線，再依原計畫核對回踩或突破。無原快照時以截至計畫日的資料重建。任一路徑確認優先，收盤確認不等於次日可成交。</p>'+
- '<p>距參考價或觸發價在 1 ATR 且 3% 內才可能列為接近。等待回踩、等待轉強與僅差突破分列；進場區間不成立的計畫可在「跨日與風控」查看，不列為接近。兩個原策略分頁只列當日計畫。</p></details>';
+ '<p>距參考價或觸發價在 1 ATR 且 3% 內才可能列為接近。等待回踩、等待轉強與僅差突破分列；進場區間不成立的計畫可在「跨日與風控」查看，不列為接近。兩個原策略分頁只列當日計畫。</p>'+
+ '<p>建案後遇已知除權息、分割或合併，該跨日計畫暫停判定，不調整原價。距失敗線以收盤為分母。開盤區間按普通股升降單位及模型滑價試算，尚未檢查次日漲跌停與流動性。</p></details>';
 }
 function marketScope(p){const d=p.market_dates||{},day=p.market_date;return {full:!!day&&d["上市"]===day&&d["上櫃"]===day,markets:["上市","上櫃"].filter(m=>!!day&&d[m]===day)}}
 function render(){

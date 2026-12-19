@@ -1,5 +1,6 @@
 """Published daily watch ranking. Signal checks never contribute to the rank."""
 from collections import Counter
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from statistics import mean
 
 import opportunity_lab as lab
@@ -69,6 +70,23 @@ def rank(rows):
         x["rank"] = i
 
 
+def open_range(floor, cap, strict):
+    """Ordinary stock ticks. Floor applies to the open, cap to the slipped price."""
+    def tick(price):
+        for bound, step in ((10, "0.01"), (50, "0.05"), (100, "0.1"),
+                            (500, "0.5"), (1000, "1")):
+            if price < bound:
+                return Decimal(step)
+        return Decimal(5)
+    lower = Decimal(str(floor))
+    upper = Decimal(str(cap)) / (1 + Decimal(str(SLIP)))
+    lo = (lower / tick(lower)).to_integral_value(rounding=ROUND_CEILING) * tick(lower)
+    if strict and lo == lower:
+        lo += tick(lo)
+    hi = (upper / tick(upper)).to_integral_value(rounding=ROUND_FLOOR) * tick(upper)
+    return [float(lo), float(hi)] if lo <= hi else []
+
+
 def describe_plan(item, is_swing, price, atr, bars):
     p = item if is_swing else item["execution_plan"]
     reference = price if is_swing else p["reference"]
@@ -83,14 +101,26 @@ def describe_plan(item, is_swing, price, atr, bars):
     if breakout:
         floor = max(floor, p["trigger"])
     no_room = floor*(1+SLIP) > cap or (breakout and level*(1+SLIP) >= cap)
+    review = item.get("action_day")
+    opening = open_range(floor, cap, not is_swing and breakout) if confirmed and not review else None
+    above_cap = price > cap
     near = (not confirmed and not no_room and state in ("等待回踩", "等待觸發", "等待收盤確認")
             and stop < price and abs(level-price) <= min(atr, .03*price))
     if no_room:
         label = "風控不符"
         action = f"進場下限 {floor:.3f} 計入滑價後無可行區間，上限 {cap:.3f}"
     elif confirmed:
-        label = "跨日確認" if item.get("origin") else "收盤確認"
-        action = f"次日複核，含滑價上限 {cap:.3f}"
+        label = "回踩已確認" if pullback else "跨日確認" if item.get("origin") else "收盤確認"
+        if not opening:
+            action = "收盤確認，但原風控區間無有效開盤價位"
+        elif above_cap:
+            action = f"收盤已超出原風控上限 {cap:.3f}，次日開盤須重核"
+        elif price > opening[1]:
+            action = "按收盤價計入滑價會超限，次日開盤須重核"
+        elif price < opening[0]:
+            action = "收盤未達原開盤下限，次日開盤須重核"
+        else:
+            action = f"次日開盤須重核，含滑價上限 {cap:.3f}"
     elif pullback:
         label = "等待轉強" if item.get("touched") else "等待回踩"
         action = (f"已回踩，等收紅轉強並守住 {p['support']:.2f}" if item.get("touched")
@@ -124,6 +154,9 @@ def describe_plan(item, is_swing, price, atr, bars):
     if not is_swing and target is None and not no_room:
         near = False
         label, action = "風控待核", "壓力未知，無法核對盈虧比"
+    if review:
+        label = "公司行動待核"
+        action = f"{review} {item['action_kind']}，原價位待核，暫停判定"
 
     def rr(entry):
         if target is not None and entry > stop and target > entry:
@@ -131,23 +164,29 @@ def describe_plan(item, is_swing, price, atr, bars):
         return None
 
     return dict(source="日線波段" if is_swing else "交易機會",
-                setup=item["setup"], state="收盤確認" if confirmed else state, action=action,
+                setup=item["setup"], state=label if review else "收盤確認" if confirmed else state, action=action,
                 label=label, pullback=pullback, support=p["support"], origin=item.get("origin"),
                 touched=item.get("touched"), rebuilt=item.get("rebuilt", False),
-                stage="blocked" if no_room else "confirmed" if confirmed else "near" if near else "wait",
+                stage="review" if review else "blocked" if no_room else "confirmed" if confirmed else "near" if near else "wait",
+                elapsed=item.get("elapsed"), incomplete=item.get("incomplete", False),
+                action_day=review, action_kind=item.get("action_kind"), opening=opening, slip_pct=SLIP*100,
+                above_cap=above_cap if not review else None,
+                reference_gap_pct=None if review else round(100*(price/reference-1), 2),
+                stop_gap_pct=None if review else round(100*(price-stop)/price, 2),
                 trigger=p["trigger"], stop=stop, reference=reference, target=target,
                 ceiling=p["cap"] if is_swing else p["ceiling"],
-                risk_atr=round((price-stop)/atr, 2) if atr else None,
-                rr=rr(reference), close_rr=rr(price))
+                risk_atr=round((price-stop)/atr, 2) if atr and not review else None,
+                rr=rr(reference), close_rr=None if review else rr(price))
 
 
 def classify(x, s, routes, rejected, bars):
     plans = [describe_plan(item, item is s, x["close"], x["atr"], bars)
              for item in ([s] if s else []) + routes]
-    plans.sort(key=lambda p: (("confirmed", "near", "wait", "blocked").index(p["stage"]),
+    plans.sort(key=lambda p: (("confirmed", "near", "wait", "review", "blocked").index(p["stage"]),
                               p["label"] != "僅差突破", not p["origin"]))
     x["plans"] = plans
-    x["stage"] = plans[0]["stage"] if plans and plans[0]["stage"] != "blocked" else "wait"
+    x["stage"] = plans[0]["stage"] if plans and plans[0]["stage"] in ("near", "confirmed") else "wait"
+    x["needs_review"] = any(p["stage"] == "review" for p in plans)
     x["reason"] = x["structure"] + "・" + x["direction"]
     if plans:
         x["next"] = plans[0]["action"]
@@ -192,7 +231,7 @@ def track(x, previous):
     return {"signature": signature, "stage": x["stage"], "rank": x["rank"]}
 
 
-def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=()):
+def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(), actions=None):
     # Never compare to the future, an earlier build of today, or a stale session.
     dates = sorted({d for d in calendar if d < day})[-9:]
     history = {d: snapshots[d] for d in dates if d in snapshots}
@@ -211,7 +250,7 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=())
         pending = plan_tracker.pending(routes)
         if pending:
             origins["plans"][stock["market"] + ":" + stock["code"]] = pending
-        routes.extend(plan_tracker.follow(stock, bars, dates, history, eligible_at))
+        routes.extend(plan_tracker.follow(stock, bars, dates, history, eligible_at, actions))
         reasons = classify(x, s, routes, rejected, bars)
         if x["stage"] != "confirmed":
             blocked.update(sorted(reasons.union(diagnostic)))
@@ -224,7 +263,7 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=())
     nearby = [x for x in rows if x["stage"] == "near"]
     tracking = [x for x in rows if any(p["origin"] or p["stage"] == "blocked" for p in x["plans"])]
     for stock, bars in follow_only:
-        carried = plan_tracker.follow(stock, bars, dates, history, eligible_at)
+        carried = plan_tracker.follow(stock, bars, dates, history, eligible_at, actions)
         if not carried:
             continue
         x = features(stock, bars)
@@ -240,6 +279,12 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=())
                    down=sum(x["falling"] for x in rows),
                    both_missing=sum(not x["plans"] for x in rows),
                    volume=sum(x["volume"] for x in rows), blocked=dict(blocked.most_common()))
-    history[day] = dict(summary=summary, tracked=tracked, lab_origins=origins)
+    events = {}
+    for x in tracking:
+        for plan in x["plans"]:
+            if plan["action_day"]:
+                key = x["market"] + ":" + x["code"]
+                events.setdefault(key, {})[plan["action_day"]] = plan["action_kind"]
+    history[day] = dict(summary=summary, tracked=tracked, lab_origins=origins, events=events)
     return dict(version=1, candidates=top, signals=signals, nearby=nearby, tracking=tracking,
                 sessions=[h["summary"] for h in history.values()]), history

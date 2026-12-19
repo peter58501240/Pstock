@@ -1275,8 +1275,17 @@ def run():
             evaluated = evaluate(stock, continuous, include_unclassified=True)
             if evaluated and (evaluated["group"] == "A" or legacy_ok):
                 items.append(evaluated)
+        # Reuse the existing diagnostic feeds before evaluating frozen plans.
+        # An unavailable feed must not be interpreted as proof of no events.
+        first = calendar[max(0, len(calendar)-260)]
+        official, sources = {}, {}
+        try:
+            official, sources = fetch_official_actions(first, trade_day)
+        except Exception as exc:
+            report["warnings"].append("公司行動來源未核實：" + str(exc))
         try:
             import daily_watch
+            import plan_tracker
             def eligible_at(stock, bars):
                 prior = dict(stock, close=float(bars[-1][4]), volume=float(bars[-1][5]))
                 return legacy_liquidity(prior) or research_liquidity(prior, bars)
@@ -1293,7 +1302,9 @@ def run():
                     follow_only.append((stock, tail))
             report["daily_watch"], watch_history = daily_watch.build(
                 lab_inputs, trade_day, daily_calendar, watch_history,
-                eligible_at=eligible_at, follow_only=follow_only)
+                eligible_at=eligible_at, follow_only=follow_only,
+                actions=plan_tracker.action_index(official, sources, all_basis,
+                                                  watch_history.get(trade_day, {}).get("events")))
         except Exception as exc:
             report["warnings"].append("觀察排行暫無法更新")
             print("Daily watch unavailable: " + str(exc), flush=True)
@@ -1303,8 +1314,8 @@ def run():
         official_audit={"status":"unavailable"}
         reference_raw_inputs,reference_adjusted_inputs=[],[]
         try:
-            first=calendar[max(0,len(calendar)-260)]
-            official, sources=fetch_official_actions(first,trade_day)
+            if not sources:
+                raise ValueError("official action sources unavailable")
             event_rows=[]
             reference_counts={}
             reference_changes=[]

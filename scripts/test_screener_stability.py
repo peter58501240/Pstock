@@ -239,7 +239,7 @@ def timestamp_calendar_test(rs):
 def plan_test():
     import daily_watch as watch
     import plan_tracker as tracker
-    prior = fixture_bars()
+    prior = [bar for bar in fixture_bars() if bar[0] < "2026-06-01"]
     stock = stock_for("2200", prior)
     p = dict(stop=46, support=47, reference=47.5, ceiling=48, trigger=50,
              target=53, volume_floor=.9)
@@ -272,6 +272,45 @@ def plan_test():
     assert x["stage"]=="near" and x["plans"][0]["label"]=="等待回踩"
     watch.classify(x, blocked, [wait,dict(ok, score=1)], [], prior+bars)
     assert x["stage"]=="confirmed" and x["plans"][0]["origin"]==original
+    plan = x["plans"][0]
+    assert plan["above_cap"] and plan["elapsed"] == 2 and "超出原風控上限" in plan["action"]
+    assert plan["reference_gap_pct"] == 1.26 and plan["stop_gap_pct"] == 4.37
+    assert watch.open_range(76.4, 76.83095238095238, False) == [76.4, 76.7]
+    assert watch.open_range(50, 50.3, True) == [50.1, 50.2]
+    assert watch.open_range(49.99, 50.05, False) == []
+    assert watch.open_range(99.98, 100.6, False) == [100, 100]
+    # Only the next open may fill. A later lower open cannot rescue this plan.
+    high_open = ["2026-06-03", 48, 49, 47, 48, 1200000]
+    later = ["2026-06-04", 47.2, 55, 47, 54, 1500000]
+    miss = validation.simulate(wait, prior, bars+[high_open,later])
+    assert miss == {"status":"open_over_cap"}
+    assert validation.summarize([miss])["entered"] == 0
+
+    # Same plan, different corporate action evidence; never rewrite its prices.
+    market, code = stock["market"], stock["code"]
+    sources = {market: {"parsed_windows":1, "errors":[]}}
+    event_day = bars[-1][0]
+    clean = {code: ({},set(),True)}
+    index = tracker.action_index({market:{(code,original):{"kind":"息"}}}, sources, clean)
+    verified = tracker.follow(stock,prior+bars,dates,frozen,lambda *_:False,index)
+    assert verified[0]["is_confirmed"] and not verified[0]["incomplete"]
+    unknown = tracker.action_index({}, {}, {})
+    assert tracker.follow(stock,prior+bars,dates,frozen,lambda *_:False,unknown)[0]["incomplete"]
+    for official, basis in (({market:{(code,event_day):{"kind":"息"}}},clean),
+                            ({}, {code:({}, {event_day}, True)})):
+        index = tracker.action_index(official, sources, basis)
+        held = tracker.follow(stock,prior+bars,dates,frozen,lambda *_:False,index)
+        watch.classify(x,None,held,[],prior+bars)
+        assert x["needs_review"] and x["stage"] == "wait"
+        assert x["plans"][0]["stage"] == "review" and x["plans"][0]["close_rr"] is None
+        assert held[0]["execution_plan"] == p and held[0]["action_day"] == event_day
+        remembered = {**frozen, event_day: {"events": {"上櫃:2200":{event_day:"息"}}}}
+        assert tracker.follow(stock,prior+bars+[later],dates+[event_day],remembered,lambda *_:False,unknown)[0]["action_day"] == event_day
+        gap = [bars[0], [event_day, 30, 32, 29, 30, 1200000]]
+        assert tracker.follow(stock,prior+gap,dates,frozen,lambda *_:False,index)[0]["action_day"] == event_day
+        watch.classify(x,None,held+[ok],[],prior+bars)
+        assert x["stage"] == "confirmed" and x["needs_review"]
+    assert tracker.advance(wait,prior,bars+[later],False,{later[0]:"息"}) is None
 
 
 def watch_test(rs):

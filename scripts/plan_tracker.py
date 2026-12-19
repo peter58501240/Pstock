@@ -3,12 +3,33 @@ from opportunity_lab import find_opportunities
 from opportunity_validation import CONFIRM_DAYS, follow_close
 
 
+def action_index(official, sources, basis, remembered=None):
+    """Index positive matches only. A missing event is not a clean bill of health."""
+    def lookup(stock, origin, end):
+        market, code = stock["market"], stock["code"]
+        source = sources.get(market, {})
+        incomplete = not source.get("parsed_windows") or any(
+            window["start"] <= end and window["end"] > origin
+            for window in source.get("errors", []))
+        _, splits, valid = basis.get(code, ({}, set(), False))
+        events = {d:kind for d,kind in (remembered or {}).get(market+":"+code, {}).items()
+                  if origin < d <= end}
+        for (symbol, day), row in official.get(market, {}).items():
+            if symbol == code and origin < day <= end:
+                events[day] = row.get("kind") or "除權息"
+        for day in splits:
+            if origin < day <= end:
+                events[day] = "分割／合併"
+        return events, incomplete or not valid
+    return lookup
+
+
 def pending(routes):
     return [item for item in routes
             if not item["is_confirmed"] and item["execution_plan"]["target"] is not None]
 
 
-def advance(item, prior, future, rebuilt):
+def advance(item, prior, future, rebuilt, events=None, incomplete=False):
     """Return only plans still pending or first confirmed on the report date."""
     if not 1 <= len(future) <= CONFIRM_DAYS:
         return None
@@ -17,6 +38,13 @@ def advance(item, prior, future, rebuilt):
     pullback = item["state"] == "等待回踩"
     touch = None
     for i, b in enumerate(future, 1):
+        # Check before the day's low/close. Do not resurrect a plan that
+        # already failed or confirmed on a session before the event.
+        event = min((d for d in events or {} if d <= b[0]), default=None)
+        if event:
+            return dict(item, origin=prior[-1][0], touched=touch, rebuilt=rebuilt,
+                        elapsed=len(future), is_confirmed=False, action_day=event,
+                        action_kind=events[event], incomplete=incomplete)
         result, touched = follow_close(item["execution_plan"], pullback,
                                        touch is not None, b, prev, volumes)
         if result == "invalidated" or (result == "confirmed" and i < len(future)):
@@ -28,11 +56,11 @@ def advance(item, prior, future, rebuilt):
     if result == "pending" and len(future) == CONFIRM_DAYS:
         return None
     return dict(item, origin=prior[-1][0], touched=touch, rebuilt=rebuilt,
-                elapsed=len(future), pullback=pullback,
+                elapsed=len(future), pullback=pullback, incomplete=incomplete,
                 is_confirmed=result == "confirmed")
 
 
-def follow(stock, bars, dates, history, eligible_at):
+def follow(stock, bars, dates, history, eligible_at, actions=None):
     if eligible_at is None:
         return []
     live = []
@@ -57,8 +85,15 @@ def follow(stock, bars, dates, history, eligible_at):
             find_opportunities(past, prior, routes=routes)
             routes = pending(routes)
             rebuilt = True
+        if not routes:
+            continue
+        events, incomplete = actions(stock, day, bars[-1][0]) if actions else ({}, True)
+        for session in dates[len(dates)-offset+1:]:
+            for d, kind in history.get(session, {}).get("events", {}).get(key, {}).items():
+                if day < d <= bars[-1][0]:
+                    events.setdefault(d, kind)
         for item in routes:
-            active = advance(item, prior, future, rebuilt)
+            active = advance(item, prior, future, rebuilt, events, incomplete)
             if active:
                 live.append(active)
     return live
