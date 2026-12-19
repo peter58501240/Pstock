@@ -79,7 +79,15 @@ def get_json(url, attempts=2, timeout=26):
     raise RuntimeError(f"{type(last).__name__}: {last}")
 
 
-def normalize_snapshot(raw_rows, market):
+def keep_missing_volume(partial, code, name, market, day, o, high, low, close, volume):
+    """Separate display-only evidence. Never count it toward snapshot readiness."""
+    if (partial is not None and volume is None
+            and valid_bar([day, o, high, low, close, None], allow_missing_volume=True)):
+        partial[code] = dict(code=code, name=name, market=market, date=day,
+                             open=o, high=high, low=low, close=close, volume=None)
+
+
+def normalize_snapshot(raw_rows, market, partial=None):
     """Return only four-digit ordinary-stock codes, valid OHLCV, and dates."""
     result = {}
     for r in raw_rows:
@@ -94,6 +102,7 @@ def normalize_snapshot(raw_rows, market):
                 if market == "上市" else ("Open", "High", "Low", "Close", "TradingShares"))
         vals = [num(r.get(k)) for k in keys]
         if not day or any(v is None for v in vals):
+            keep_missing_volume(partial, code, name, market, day, *vals)
             continue
         o, h, lo, c, v = vals
         if not (c > 0 and o > 0 and h >= max(o, c, lo) and lo <= min(o, c, h) and v >= 0):
@@ -107,7 +116,7 @@ def normalize_snapshot(raw_rows, market):
 
 
 
-def fetch_twse_recent(include_etf=False, asof=None):
+def fetch_twse_recent(include_etf=False, asof=None, partial=None):
     """TWSE MI_INDEX daily table: fallback when STOCK_DAY_ALL is a day behind.
 
     The source is date-scoped, unlike the latest-only OpenAPI. Require a valid
@@ -144,6 +153,7 @@ def fetch_twse_recent(include_etf=False, asof=None):
                         o, hi, lo, close, vol = [num(row[pos[k]]) for k in
                             ("開盤價", "最高價", "最低價", "收盤價", "成交股數")]
                         if any(v is None for v in (o, hi, lo, close, vol)):
+                            keep_missing_volume(partial, code, name, "上市", day.isoformat(), o, hi, lo, close, vol)
                             continue
                         if o <= 0 or close <= 0 or hi < max(o, lo, close) or lo > min(o, hi, close):
                             continue
@@ -186,7 +196,7 @@ class TpexDailyTable(HTMLParser):
             self.row, self.cell = None, None
 
 
-def parse_tpex_daily_html(html, expected_day, include_etf=False):
+def parse_tpex_daily_html(html, expected_day, include_etf=False, partial=None):
     parser = TpexDailyTable()
     parser.feed(html)
     dates = {iso_date(d) for d in re.findall(
@@ -210,6 +220,8 @@ def parse_tpex_daily_html(html, expected_day, include_etf=False):
             continue
         o, h, lo, close, vol = [num(row[pos[k]]) for k in ("開盤", "最高", "最低", "收盤", "成交股數")]
         if any(x is None for x in (o, h, lo, close, vol)):
+            keep_missing_volume(partial, code, row[pos["名稱"]].strip(), "上櫃",
+                                expected_day, o, h, lo, close, vol)
             continue
         if not (o > 0 and close > 0 and h >= max(o, lo, close) and lo <= min(o, h, close) and vol >= 0):
             continue
@@ -228,7 +240,7 @@ def latest_closed_weekday(now):
     return day.isoformat()
 
 
-def fetch_tpex_recent(include_etf=False, asof=None, min_rows=500):
+def fetch_tpex_recent(include_etf=False, asof=None, min_rows=500, partial=None):
     now = asof or datetime.now(TZ)
     expected = latest_closed_weekday(now)
     # Official date-scoped dailyQuotes table includes odd lots and after-hours
@@ -241,7 +253,7 @@ def fetch_tpex_recent(include_etf=False, asof=None, min_rows=500):
             req = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
             with urlopen(req, timeout=26) as res:
                 html = res.read().decode(res.headers.get_content_charset() or "utf-8")
-            rows = parse_tpex_daily_html(html, expected, include_etf=include_etf)
+            rows = parse_tpex_daily_html(html, expected, include_etf=include_etf, partial=partial)
             ordinary = sum(bool(re.fullmatch(r"[1-9]\d{3}", k)) and not k.startswith(("28","91")) for k in rows)
             if ordinary >= min_rows:
                 print(f"TPEx official daily table {expected}: {ordinary} ordinary shares", flush=True)
@@ -251,16 +263,17 @@ def fetch_tpex_recent(include_etf=False, asof=None, min_rows=500):
     return {}
 
 
-def fetch_snapshots():
+def fetch_snapshots(partial=None):
     snapshots, errors, dates = {}, [], {}
     expected = latest_closed_weekday(datetime.now(TZ))
     for market, url in (("上市", TWSE), ("上櫃", TPEX)):
+        missing = {}
         parsed, newest, primary_error = {}, None, None
         try:
             rows = get_json(url)
             if not isinstance(rows, list):
                 raise ValueError("資料格式不是清單")
-            parsed = normalize_snapshot(rows, market)
+            parsed = normalize_snapshot(rows, market, missing)
             if len(parsed) < 200:
                 raise ValueError(f"有效普通股僅 {len(parsed)} 檔")
             seen = {}
@@ -275,13 +288,15 @@ def fetch_snapshots():
         if not newest or newest < expected:
             # Replace a whole market snapshot, never mix days within one market.
             try:
-                recent = (fetch_twse_recent() if market == "上市" else
-                          fetch_tpex_recent(min_rows=max(500, int(len(parsed)*.9))))
+                fallback_missing = {}
+                recent = (fetch_twse_recent(partial=fallback_missing) if market == "上市" else
+                          fetch_tpex_recent(min_rows=max(500, int(len(parsed)*.9)), partial=fallback_missing))
                 if recent:
                     newer = next(iter(recent.values()))["date"]
                     if newer <= expected and (not newest or newer > newest):
                         print(f"Using official {market} fallback {newer} instead of OpenAPI {newest}", flush=True)
                         newest, parsed = newer, recent
+                        missing = fallback_missing
             except Exception as exc:
                 print(f"{market} fallback unavailable: {exc}", flush=True)
         if not newest or not parsed:
@@ -289,6 +304,8 @@ def fetch_snapshots():
             continue
         dates[market] = newest
         snapshots.update(parsed)
+        if partial is not None:
+            partial.update({k:v for k,v in missing.items() if k not in parsed and v["date"] == newest})
     return snapshots, dates, errors
 
 
@@ -1192,7 +1209,8 @@ def run():
               "history_refresh": {}, "calendar_sources": [],
               "warnings": [], "errors": []}
     try:
-        snapshots, dates, errors = fetch_snapshots()
+        partial = {}
+        snapshots, dates, errors = fetch_snapshots(partial)
         report["errors"].extend(errors)
         report["market_dates"] = dates
         if not snapshots:
@@ -1231,6 +1249,13 @@ def run():
         # repeated on EVERY future eligible day (below).
         report["cache_updated_all_stocks"] = update_cached_official_quotes(
             history, stocks)
+        # Keep an explicit null for tomorrow's gap check, never a fabricated
+        # zero. A partial retry must not replace a complete same-day quote.
+        for code, quote in partial.items():
+            cached = history.get(code)
+            if (quote["date"] == trade_day and code not in snapshots and cached
+                    and not any(valid_bar(b) and b[0] == trade_day for b in cached)):
+                history[code] = upsert_bar(cached, quote)
 
         # Collect adjustment factors in the same requests. The raw cache and
         # historical replay remain unchanged until official action/return validation.
@@ -1373,6 +1398,8 @@ def run():
             # Track prior plans even when today's volume no longer passes the scan.
             scanned_codes = {s["code"] for s, _ in lab_inputs}
             follow_only = []
+            volume_review = [(s, [trade_day]) for code, s in partial.items()
+                             if s["date"] == trade_day and code not in snapshots]
             for stock in stocks:
                 if stock["code"] in scanned_codes:
                     continue
@@ -1380,12 +1407,17 @@ def run():
                     history.get(stock["code"], []), daily_calendar, trade_day, min_bars=MIN_BARS)
                 if status == "ready":
                     follow_only.append((stock, tail))
+                elif status == "gap":
+                    missing = sorted(set(missing_volume_days(history.get(stock["code"], [])))
+                                     .intersection(daily_calendar[-MIN_BARS:]))
+                    if missing:
+                        volume_review.append((stock, missing))
             notices = report["upcoming_notices"] = upcoming_notices(trade_day, datetime.now(TZ))
             print("Upcoming notices:", {m:(v["ok"], len(v["dates"])) for m,v in notices["markets"].items()},
                   notices["sessions"], flush=True)
             report["daily_watch"], watch_history = daily_watch.build(
                 lab_inputs, trade_day, daily_calendar, watch_history,
-                notices=notices,
+                notices=notices, volume_review=volume_review,
                 eligible_at=eligible_at, follow_only=follow_only,
                 actions=plan_tracker.action_index(official, sources, all_basis,
                                                   watch_history.get(trade_day, {}).get("events")))
@@ -1612,6 +1644,12 @@ def self_test():
               "OpeningPrice": "50", "HighestPrice": "52", "LowestPrice": "49",
               "ClosingPrice": "51", "TradeVolume": "1000000"}
     assert len(normalize_snapshot([sample], "上市")) == 1
+    partial = {}
+    assert not normalize_snapshot([dict(sample,TradeVolume=None)], "上市", partial)
+    assert partial["2330"]["volume"] is None
+    assert normalize_snapshot([dict(sample,TradeVolume="0")], "上市")["2330"]["volume"] == 0
+    assert not parse_tpex_daily_html(fixture.replace("1,234,567","--"),"2026-12-04",partial=partial)
+    assert partial["6147"]["volume"] is None
     sample["Code"] = "0050"
     assert not normalize_snapshot([sample], "上市")
     end = datetime(2026, 11, 16).date()

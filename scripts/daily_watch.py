@@ -259,7 +259,8 @@ def annotate_notices(x, notices):
         x["next"] = x["plans"][0]["action"]
 
 
-def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(), actions=None, notices=None):
+def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(), actions=None,
+          notices=None, volume_review=()):
     # Never compare to the future, an earlier build of today, or a stale session.
     dates = sorted({d for d in calendar if d < day})[-9:]
     history = {d: snapshots[d] for d in dates if d in snapshots}
@@ -306,6 +307,16 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(),
             signals.append(x)
         elif x["stage"] == "near":
             nearby.append(x)
+    for stock, missing in volume_review:
+        holds = plan_tracker.volume_holds(stock, dates, history, closed, actions, day, missing)
+        if not holds:
+            continue
+        x = dict(code=stock["code"], name=stock["name"], market=stock["market"],
+                 close=stock["close"], stage="wait", rank=None, plans=holds, needs_review=True,
+                 position="成交量待核", reason="只追蹤原計畫，不列入排名", next=holds[0]["action"],
+                 volume_pending=True)
+        annotate_notices(x, notices)
+        tracking.append(x)
     summary = dict(day=day, pool=len(rows), confirmed=len(signals), near=len(nearby),
                    above=sum(x["above"] for x in rows), up=sum(x["rising"] for x in rows),
                    down=sum(x["falling"] for x in rows),

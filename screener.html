@@ -106,8 +106,8 @@ function pickHtml(x){
  (x.needs_review&&plan?.stage!=="review"?'<div class="caution">另有跨日計畫：'+e([...new Set(x.plans.filter(p=>p.stage==="review").map(p=>p.label))].join("、"))+'</div>':'')+
  (x.notice_day||x.notice_checked===false?'<div class="caution">'+noticeText(x)+'</div>':'')+
  '<div'+(warning?' class="caution"':'')+'><b>'+e(x.next)+'</b>'+(plan?.stage==="review"||x.open_review?'':' · '+(plan?"失敗線 ":"跌破近五日低點需重評 ")+fmt(x.invalid,plan?3:2))+'</div>'+
- '<details><summary>觀察分 '+fmt(x.score,1)+' · '+(x.plans.length?x.plans.length+' 套計畫':'查看依據')+'</summary>'+
- '<div class="details">'+e(x.market)+' · '+e(x.position)+' ｜ 20 日漲跌 '+percent(x.ret*100)+'<br>'+
+ '<details><summary>'+(x.volume_pending?'暫不評分':'觀察分 '+fmt(x.score,1))+' · '+(x.plans.length?x.plans.length+' 套計畫':'查看依據')+'</summary>'+
+ '<div class="details">'+e(x.market)+' · '+e(x.position)+(x.volume_pending?' ｜ 補量後依原五日窗口重判':' ｜ 20 日漲跌 '+percent(x.ret*100))+'<br>'+
  (x.parts?['月線方向','低點變化','相對強弱','量能'].map((k,i)=>k+' '+fmt(x.parts[i],1)).join(' ／ ')+
  '<br>乖離扣 '+fmt(x.heat,1)+' 分 · 扣分前第 '+x.raw_rank+' 名':'延續先前計畫，不列入今日排名')+'</div>'+
  (x.notice_checked===undefined?'':'<div class="muted">'+noticeText(x)+(x.notice_asof?' · 查詢 '+e(x.notice_asof):' · 無當時查詢紀錄')+'</div>')+

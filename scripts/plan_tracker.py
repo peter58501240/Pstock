@@ -87,6 +87,34 @@ def plan_key(key, day, item):
                       sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
+def volume_holds(stock, dates, history, closed, actions, end, missing):
+    """Only saved plans: partial bars must never reach advance() or indicators."""
+    key = stock["market"] + ":" + stock["code"]
+    live = []
+    for elapsed, day in enumerate(reversed(dates[-CONFIRM_DAYS:]), 1):
+        routes = history.get(day, {}).get("lab_origins", {}).get("plans", {}).get(key, [])
+        for item in routes:
+            identity = plan_key(key, day, item)
+            if identity in closed or any(identity in history.get(s, {}).get("closed", {})
+                                         for s in dates if s > day):
+                continue
+            events, _ = actions(stock, day, end) if actions else ({}, day)
+            for session in dates:
+                for d, kind in history.get(session, {}).get("events", {}).get(key, {}).items():
+                    if day < d <= end:
+                        events.setdefault(d, kind)
+            event = min(events, default=None)
+            p = item["execution_plan"]
+            live.append(dict(source="交易機會", setup=item["setup"], stage="review",
+                             label="成交量待核", origin=day, elapsed=elapsed, rebuilt=False,
+                             action="、".join(missing)+" 缺成交量，暫停判定"+
+                                    (f"；{event} 另有公司行動待核" if event else ""),
+                             action_day=event, action_kind=events.get(event), missing_volume=missing,
+                             reference=p["reference"], stop=p["stop"], opening=None,
+                             close_rr=None, risk_atr=None))
+    return live
+
+
 def follow(stock, bars, dates, history, eligible_at, actions=None, closed=None):
     if eligible_at is None:
         return []

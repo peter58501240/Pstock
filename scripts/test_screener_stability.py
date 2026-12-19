@@ -72,14 +72,27 @@ def run_fixture(rs, *, fail_replay, include_missing=False, references=None, repl
         if action_ranges is not None: action_ranges.append((first,last))
         return {},{}
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
-        for obj, key, value in [(rs,'CACHE_PATH',Path(tmp)/'cache.gz'),(rs,'OUTPUT',Path(tmp)/'screener.json'),(rs,'fetch_snapshots',lambda:(snapshots,{'上市':day,'上櫃':day},[])),(rs,'get_json',get_json),(rs,'fetch_official_actions',actions),(swing,'select',observed_select),(lab,'replay',replay_for('lab')),(validation,'replay',replay_for('validation')),(swing,'replay',replay_for('swing')),(sensitivity,'replay',replay_for('sensitivity'))]:
+        for obj, key, value in [(rs,'CACHE_PATH',Path(tmp)/'cache.gz'),(rs,'OUTPUT',Path(tmp)/'screener.json'),(rs,'fetch_snapshots',lambda partial=None:(snapshots,{'上市':day,'上櫃':day},[])),(rs,'get_json',get_json),(rs,'fetch_official_actions',actions),(swing,'select',observed_select),(lab,'replay',replay_for('lab')),(validation,'replay',replay_for('validation')),(swing,'replay',replay_for('swing')),(sensitivity,'replay',replay_for('sensitivity'))]:
             stack.enter_context(patch.object(obj,key,value))
+        if include_missing:
+            # A real saved route must survive the strict historical OHLCV gate
+            # for display only, without joining the scan or writing a close.
+            plan = dict(setup="強勢平台整理", state="等待觸發", is_confirmed=False,
+                        execution_plan=dict(stop=45, support=47, reference=48, trigger=48,
+                                            target=55, ceiling=49, volume_floor=1.1))
+            rs.cache_write({}, "", watch={calendar[-2]:dict(summary={"day":calendar[-2]},
+                           lab_origins=dict(markets=["上市"],plans={"上市:2199":[plan]}))})
         if references is None:
             stack.enter_context(patch.object(rs,'fetch_reference_calendar',lambda d,**kw:(calendar,['fixture'],[])))
         with contextlib.redirect_stdout(io.StringIO()) as log:
             report=rs.run()
         assert json.loads(rs.OUTPUT.read_text()) == report, log.getvalue()
         cache=rs.cache_read()[0]
+        if include_missing:
+            w = report["daily_watch"]
+            held = [x for x in w["tracking"] if x["code"]=="2199"]
+            assert len(held)==1 and held[0]["volume_pending"] and held[0]["rank"] is None
+            assert not any(x["code"]=="2199" for x in w["signals"]+w["nearby"]+w["candidates"])
         return report,cache
 
 
@@ -203,7 +216,7 @@ def timestamp_calendar_test(rs):
         def forbidden(*a,**kw):
             raise AssertionError("no official snapshot: must not start selection")
         for key,value in (("OUTPUT",Path(tmp)/"screener.json"),("CACHE_PATH",Path(tmp)/"cache.gz"),
-                          ("fetch_snapshots",lambda:({}, {}, ["fixture official unavailable"])),
+                          ("fetch_snapshots",lambda partial=None:({}, {}, ["fixture official unavailable"])),
                           ("fetch_reference_calendar",forbidden),("get_json",forbidden)):
             stack.enter_context(patch.object(rs,key,value))
         with contextlib.redirect_stdout(io.StringIO()):
@@ -386,6 +399,25 @@ def closure_test(rs):
     repeated, past = run(1,past,outage)
     assert repeated["signals"] and not repeated["signals"][0]["needs_review"]
     assert not run(2,past,outage)[0]["tracking"]
+    # Partial quotes can display an original plan, never confirm or close it.
+    def held(n, saved):
+        return watch.build([],sessions[n-1],[origin]+sessions,saved,
+                           volume_review=[(stock,[sessions[0]])],actions=complete)
+    base = {origin:history[origin]}
+    first, saved = held(1,base)
+    assert not first["signals"] and not first["nearby"] and not first["candidates"]
+    assert first["tracking"][0]["plans"][0]["label"] == "成交量待核"
+    assert not saved[sessions[0]]["closed"] and first["tracking"][0]["rank"] is None
+    fixed, _ = run(1,saved,complete)
+    assert fixed["signals"] and not fixed["signals"][0]["needs_review"]
+    assert not run(2,saved,complete)[0]["signals"]  # no retroactive signal
+    assert not held(2,past)[0]["tracking"]  # verified closed plans stay closed
+    assert not held(1,{})[0]["tracking"]  # no invented plans
+    for n in (2,3,4,5):
+        result,saved = held(n,saved)
+        assert result["tracking"][0]["plans"][0]["elapsed"] == n
+        assert not saved[sessions[n-1]]["closed"]
+    assert not held(6,saved)[0]["tracking"]
 
 
 def notice_test(rs):
