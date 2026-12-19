@@ -237,22 +237,25 @@ def track(x, previous):
 
 def annotate_notices(x, notices):
     """Display only: never change ranking, the frozen plan or the close signal."""
-    if notices is None or not x["plans"]:
+    if notices is None:
         return
     market = notices["markets"].get(x["market"], {})
     sessions = notices["sessions"]
     event = market.get("dates", {}).get(x["code"])
     x["notice_asof"] = notices["observed_at"]
-    x["notice_checked"] = bool(market.get("ok") and sessions)
-    if not event:
-        return
-    x["notice_day"] = event
-    if x["stage"] == "confirmed" and (not sessions or event == sessions[0]):
+    conflict = x["code"] in notices.get("conflicts", [])
+    x["notice_checked"] = bool(market.get("ok") and sessions and not conflict)
+    if conflict:
+        x["notice_conflict"] = True
+        event = None
+    if event:
+        x["notice_day"] = event
+    if x["stage"] == "confirmed" and (conflict or (event and event == sessions[0])):
         x["open_review"] = True
         for p in x["plans"]:
             if p["stage"] == "confirmed":
                 p["opening"] = None
-                p["action"] = ("收盤已超出原風控上限，" if p.get("above_cap") else "") + "收盤確認保留，原開盤區間待核"
+                p["action"] = ("收盤已超出原風控上限，" if p.get("above_cap") else "") + "保留收盤確認，原開盤區間待核，不可依原計畫掛單"
         x["next"] = x["plans"][0]["action"]
 
 
@@ -260,6 +263,7 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(),
     # Never compare to the future, an earlier build of today, or a stale session.
     dates = sorted({d for d in calendar if d < day})[-9:]
     history = {d: snapshots[d] for d in dates if d in snapshots}
+    closed = dict(snapshots.get(day, {}).get("closed", {}))
     previous = history.get(dates[-1], {}).get("tracked", {}) if dates else {}
     rows = []
     blocked = Counter()
@@ -275,7 +279,7 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(),
         pending = plan_tracker.pending(routes)
         if pending:
             origins["plans"][stock["market"] + ":" + stock["code"]] = pending
-        routes.extend(plan_tracker.follow(stock, bars, dates, history, eligible_at, actions))
+        routes.extend(plan_tracker.follow(stock, bars, dates, history, eligible_at, actions, closed))
         reasons = classify(x, s, routes, rejected, bars)
         annotate_notices(x, notices)
         if x["stage"] != "confirmed":
@@ -287,9 +291,10 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(),
     # A confirmed setup outside the visible top 50 must still be discoverable.
     signals = [x for x in rows if x["stage"] == "confirmed"]
     nearby = [x for x in rows if x["stage"] == "near"]
-    tracking = [x for x in rows if x.get("notice_day") or any(p["origin"] or p["stage"] == "blocked" for p in x["plans"])]
+    tracking = [x for x in rows if (x["plans"] and (x.get("notice_day") or x.get("notice_conflict")))
+                or any(p["origin"] or p["stage"] == "blocked" for p in x["plans"])]
     for stock, bars in follow_only:
-        carried = plan_tracker.follow(stock, bars, dates, history, eligible_at, actions)
+        carried = plan_tracker.follow(stock, bars, dates, history, eligible_at, actions, closed)
         if not carried:
             continue
         x = features(stock, bars)
@@ -312,6 +317,7 @@ def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=(),
             if plan["action_day"]:
                 key = x["market"] + ":" + x["code"]
                 events.setdefault(key, {})[plan["action_day"]] = plan["action_kind"]
-    history[day] = dict(summary=summary, tracked=tracked, lab_origins=origins, events=events)
+    summary["closed_reasons"] = dict(Counter(record["reason"] for record in closed.values()))
+    history[day] = dict(summary=summary, tracked=tracked, lab_origins=origins, events=events, closed=closed)
     return dict(version=1, candidates=top, signals=signals, nearby=nearby, tracking=tracking,
                 sessions=[h["summary"] for h in history.values()]), history

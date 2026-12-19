@@ -512,6 +512,7 @@ def upcoming_notices(day, now):
     result = dict(observed_at=None, sessions=[], markets={})
     if day != latest_closed_weekday(now):
         return result
+    result["observed_at"] = now.isoformat(timespec="seconds")
     try:
         sessions = planned_sessions(day, CONFIRM_DAYS + 1)
     except Exception as exc:
@@ -519,7 +520,7 @@ def upcoming_notices(day, now):
         return result
     if sessions[0] <= now.date().isoformat() and now.hour >= 9:
         return result
-    result.update(observed_at=now.isoformat(timespec="seconds"), sessions=sessions)
+    result["sessions"] = sessions
     for market, (url, symbol, date_field) in NOTICE_FEEDS.items():
         dates = {}
         status = result["markets"][market] = dict(ok=False, dates=dates)
@@ -543,6 +544,9 @@ def upcoming_notices(day, now):
             status.update(ok=not bad, rejected=bad)
         except Exception as exc:
             status["error"] = str(exc)[:120]
+    listed, otc = (result["markets"][market]["dates"] for market in ("上市", "上櫃"))
+    result["conflicts"] = sorted(code for code in listed.keys() & otc.keys()
+                                 if listed[code] != otc[code])
     return result
 
 

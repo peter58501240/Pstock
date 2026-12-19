@@ -1,4 +1,5 @@
 """Freeze each Lab plan on its own date; evaluate only the following sessions."""
+import json
 from opportunity_lab import find_opportunities
 from opportunity_validation import CONFIRM_DAYS, follow_close
 
@@ -31,7 +32,7 @@ def pending(routes):
             if not item["is_confirmed"] and item["execution_plan"]["target"] is not None]
 
 
-def advance(item, prior, future, rebuilt, events=None, gap_from=None):
+def advance(item, prior, future, rebuilt, events=None, gap_from=None, on_close=None):
     """Return only plans still pending or first confirmed on the report date."""
     if not 1 <= len(future) <= CONFIRM_DAYS:
         return None
@@ -63,6 +64,8 @@ def advance(item, prior, future, rebuilt, events=None, gap_from=None):
                         elapsed=len(future), is_confirmed=False, incomplete=True,
                         gap_day=b[0], gap_reason={"confirmed":"收盤確認",
                         "invalidated":"觸及失敗線", "pending":"首次回踩"}[result])
+        if result in ("invalidated", "confirmed") and on_close:
+            on_close(b[0], result)
         if result == "invalidated" or (result == "confirmed" and i < len(future)):
             return None
         if touched and not touch:
@@ -70,13 +73,21 @@ def advance(item, prior, future, rebuilt, events=None, gap_from=None):
         volumes.append(float(b[5]))
         prev = float(b[4])
     if result == "pending" and len(future) == CONFIRM_DAYS:
+        if on_close:
+            on_close(future[-1][0], "expired_unconfirmed")
         return None
     return dict(item, origin=prior[-1][0], touched=touch, rebuilt=rebuilt,
                 elapsed=len(future), pullback=pullback, incomplete=incomplete,
                 is_confirmed=result == "confirmed")
 
 
-def follow(stock, bars, dates, history, eligible_at, actions=None):
+def plan_key(key, day, item):
+    # Score, rebuilding and order can change without changing the actual plan.
+    return json.dumps([key, day, item["setup"], item["state"], item["execution_plan"]],
+                      sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def follow(stock, bars, dates, history, eligible_at, actions=None, closed=None):
     if eligible_at is None:
         return []
     live = []
@@ -109,7 +120,34 @@ def follow(stock, bars, dates, history, eligible_at, actions=None):
                 if day < d <= bars[-1][0]:
                     events.setdefault(d, kind)
         for item in routes:
-            active = advance(item, prior, future, rebuilt, events, gap_from)
+            identity = plan_key(key, day, item)
+            if any(identity in history.get(session, {}).get("closed", {})
+                   for session in dates[len(dates)-offset+1:]):
+                continue
+            # Re-run the current close for a same-day confirmed signal. Never
+            # promote an outage to a confirmation or revive a prior failure.
+            prior_close = (closed or {}).get(identity)
+            if prior_close and prior_close["day"] < bars[-1][0]:
+                continue
+            same_bars = prior_close and prior_close.get("bars") == future
+            if same_bars and prior_close["reason"] == "invalidated" and not events:
+                continue
+            if prior_close:
+                closed.pop(identity)
+
+            def finish(when, reason):
+                if closed is not None:
+                    closed[identity] = {"day":when, "reason":reason, "bars":future}
+
+            # Reuse a verified same-day close only for the identical frozen
+            # route. A positive event still takes priority over cached evidence.
+            verified = same_bars and prior_close["reason"] in ("confirmed", "expired_unconfirmed")
+            active = advance(item, prior, future, rebuilt, events, None if verified else gap_from, finish)
+            if active and verified and gap_from:
+                active["incomplete"] = True
             if active:
+                if offset == CONFIRM_DAYS and not active["is_confirmed"]:
+                    finish(future[-1][0], "expired_event_review" if active.get("action_day")
+                           else "expired_source_review")
                 live.append(active)
     return live

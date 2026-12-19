@@ -75,7 +75,13 @@ const rr=value=>Number.isFinite(value)?fmt(value)+"R":"未能估算";
 function timeline(p){
  if(!p.origin)return "";
  return '<div class="muted">'+e(p.origin)+(p.rebuilt?" 建立（歷史重建）":" 建立")+
-  (p.touched?" → "+e(p.touched)+" 回踩":"")+(p.stage==="confirmed"?" → "+e(payload.market_date)+" 第 "+e(p.elapsed)+" 個交易日確認":"")+'</div>';
+  (p.touched?" → "+e(p.touched)+" 回踩":"")+(p.stage==="confirmed"?" → "+e(payload.market_date)+" 第 "+e(p.elapsed)+" 個交易日確認":
+   p.stage==="review"?" · 追蹤第 "+e(p.elapsed)+"／5 個交易日"+(p.elapsed===5?"（本日到期）":""):"")+'</div>';
+}
+function noticeText(x){
+ if(x.notice_conflict)return "除權息預告日期衝突，來源待核";
+ if(x.notice_day)return "除權息預告 "+e(x.notice_day)+" 生效"+(x.notice_checked?"":"（來源未完整核實）");
+ return x.notice_checked?"未來 6 個預定交易日內未查到除權息預告，不代表沒有事件":"除權息預告來源未完整核實";
 }
 function planHtml(p){
  const title='<div class="details"><b>'+e(p.source)+' · '+e(p.setup)+' ｜ '+e(p.label||p.state)+'</b>'+timeline(p);
@@ -98,13 +104,13 @@ function pickHtml(x){
  '<div class="reason">'+e(plan?.origin?ref:(x.today||x.update)+' ｜ '+ref)+' ｜ '+e(x.reason)+'</div>'+
  (plan?timeline(plan):"")+
  (x.needs_review&&plan?.stage!=="review"?'<div class="caution">另有跨日計畫：'+e([...new Set(x.plans.filter(p=>p.stage==="review").map(p=>p.label))].join("、"))+'</div>':'')+
- (x.notice_day?'<div class="caution">除權息預告 '+e(x.notice_day)+(x.open_review?' · 次日開盤前請核對新基準':' · 生效前請重核原價位')+'</div>':'')+
+ (x.notice_day||x.notice_checked===false?'<div class="caution">'+noticeText(x)+'</div>':'')+
  '<div'+(warning?' class="caution"':'')+'><b>'+e(x.next)+'</b>'+(plan?.stage==="review"||x.open_review?'':' · '+(plan?"失敗線 ":"跌破近五日低點需重評 ")+fmt(x.invalid,plan?3:2))+'</div>'+
  '<details><summary>觀察分 '+fmt(x.score,1)+' · '+(x.plans.length?x.plans.length+' 套計畫':'查看依據')+'</summary>'+
  '<div class="details">'+e(x.market)+' · '+e(x.position)+' ｜ 20 日漲跌 '+percent(x.ret*100)+'<br>'+
  (x.parts?['月線方向','低點變化','相對強弱','量能'].map((k,i)=>k+' '+fmt(x.parts[i],1)).join(' ／ ')+
  '<br>乖離扣 '+fmt(x.heat,1)+' 分 · 扣分前第 '+x.raw_rank+' 名':'延續先前計畫，不列入今日排名')+'</div>'+
- (x.notice_checked===undefined?'':'<div class="muted">'+(x.notice_checked?(x.notice_day?'除權息預告日 '+e(x.notice_day):'未查到近期除權息預告，不代表沒有事件'):'除權息預告未完整核實')+(x.notice_asof?' · 查詢 '+e(x.notice_asof):'')+'</div>')+
+ (x.notice_checked===undefined?'':'<div class="muted">'+noticeText(x)+(x.notice_asof?' · 查詢 '+e(x.notice_asof):' · 無當時查詢紀錄')+'</div>')+
  (x.plans.map(planHtml).join("")||'<div class="details">兩套策略均未形成交易計畫，近五日低點只供觀察。</div>')+
  '</details></div></article>';
 }

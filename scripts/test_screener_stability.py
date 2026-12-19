@@ -340,6 +340,54 @@ def plan_test():
     assert tracker.advance(wait,prior,bars+[later],False,{later[0]:"息"}) is None
 
 
+def closure_test(rs):
+    """Two frozen routes on one symbol; a later full outage cannot reopen one."""
+    import daily_watch as watch
+    import plan_tracker as tracker
+    prior = fixture_bars()[:-1] + [["2026-12-14",100,101,100,100,1000000]]
+    sessions = ["2026-12-15","2026-12-16","2026-12-17","2026-12-18","2026-12-21","2026-12-22"]
+    bars = [[d,99.2,99.7,99.1,99.4,1200000] for d in sessions]
+    bars[2][3] = 97
+    stock = stock_for("2200",prior)
+    origin = prior[-1][0]
+    def route(stop):
+        return dict(state="等待觸發", setup="強勢平台整理", is_confirmed=False,
+                    execution_plan=dict(stop=stop, support=100, reference=101, ceiling=102,
+                                        trigger=101, target=110, volume_floor=1.1))
+    plans = [route(99.5),route(98)]
+    history = {origin:dict(summary=dict(day=origin),lab_origins=dict(
+        markets=["上櫃"],plans={"上櫃:2200":plans}))}
+    complete = tracker.action_index({}, {"上櫃":{"parsed_windows":1}}, {"2200":({},set(),True)})
+    outage = tracker.action_index({}, {"上櫃":{"parsed_windows":0}}, {})
+    def run(n, snapshots, source):
+        return watch.build([],sessions[n-1],[origin]+sessions,snapshots,eligible_at=lambda *_:False,
+                           follow_only=[(stock,prior+bars[:n])],actions=source)
+    first, history = run(1, history, complete)
+    assert first["sessions"][-1]["closed_reasons"] == {"invalidated":1}
+    with tempfile.TemporaryDirectory() as tmp, patch.object(rs, "CACHE_PATH", Path(tmp)/"test.gz"):
+        rs.cache_write({}, "", watch=history)
+        history = {}
+        rs.cache_read(history)
+    for n in (1,2,3,4,5):
+        result, history = run(n,history,outage)
+        assert not result["signals"] and len(result["tracking"]) == 1
+        remaining = result["tracking"][0]["plans"]
+        assert len(remaining) == 1 and remaining[0]["stop"] == 98
+        assert remaining[0]["elapsed"] == n and remaining[0]["origin"] == origin
+        if n >= 3:
+            assert remaining[0]["label"] == "事件來源待核" and remaining[0]["gap_day"] == sessions[2]
+    assert result["sessions"][-1]["closed_reasons"] == {"expired_source_review":1}
+    assert not run(6,history,outage)[0]["tracking"]
+    # A confirmed signal belongs to its own close only, even if the next feed fails.
+    bars[0] = [sessions[0],100,103,100,102,1500000]
+    past = {origin:history[origin]}
+    result, past = run(1,past,complete)
+    assert result["signals"] and result["sessions"][-1]["closed_reasons"] == {"confirmed":2}
+    repeated, past = run(1,past,outage)
+    assert repeated["signals"] and not repeated["signals"][0]["needs_review"]
+    assert not run(2,past,outage)[0]["tracking"]
+
+
 def notice_test(rs):
     import daily_watch as watch
     now = datetime(2026,12,19,12,tzinfo=rs.TZ)
@@ -357,6 +405,17 @@ def notice_test(rs):
     assert n["sessions"] == ["2026-12-"+d for d in ("21","22","23","24","28","29")]
     assert n["markets"]["上市"]["dates"] == {"1111":"2026-12-21"}
     assert n["markets"]["上櫃"]["dates"] == {"2222":"2026-12-28"}
+    with patch.object(rs,"get_json",side_effect=lambda url,**kw:
+                      [dict(SecuritiesCompanyCode="1111",ExRrightsExDividendDate="1151228")]
+                      if "tpex" in url else feed(url)):
+        conflict = rs.upcoming_notices("2026-12-18",now)
+    assert conflict["conflicts"] == ["1111"]
+    x = dict(plans=[dict(stage="confirmed",opening=[99,100])],stage="confirmed",market="上市",code="1111")
+    watch.annotate_notices(x,conflict)
+    assert x["notice_conflict"] and not x["notice_checked"] and "不可" in x["next"]
+    assert not x.get("notice_day") and x["plans"][0]["opening"] is None
+    with patch.object(rs,"get_json",side_effect=feed):
+        assert rs.planned_sessions("2026-12-24",1) == ["2026-12-28"]
     with patch.object(rs,"get_json",side_effect=lambda url,**kw:
                       [] if "tpex" in url else feed(url)):
         partial = rs.upcoming_notices("2026-12-18",now)
@@ -407,6 +466,7 @@ def run_self_test(rs, preview_dir=None):
     replay functions are stubbed so this is not a market scan or six-round replay.
     """
     plan_test()
+    closure_test(rs)
     notice_test(rs)
     watch_test(rs)
     good, _ = run_fixture(rs, fail_replay=False)
