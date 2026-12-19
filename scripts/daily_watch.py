@@ -4,6 +4,8 @@ from statistics import mean
 
 import opportunity_lab as lab
 import swing_benchmark as swing
+import plan_tracker
+from opportunity_validation import SLIP
 from trade_quality import atr14
 
 
@@ -67,23 +69,61 @@ def rank(rows):
         x["rank"] = i
 
 
-def describe_plan(item, is_swing, price, atr):
+def describe_plan(item, is_swing, price, atr, bars):
     p = item if is_swing else item["execution_plan"]
     reference = price if is_swing else p["reference"]
     stop, target = p["stop"], p["target"]
     confirmed = item["ready"] if is_swing else item["is_confirmed"]
     state = item["state"]
-    level = reference if state == "等待回踩" else p["trigger"]
-    near = (not confirmed and state in ("等待回踩", "等待觸發", "等待收盤確認")
+    pullback = state == "等待回踩"
+    level = reference if pullback else p["trigger"]
+    cap = p["cap"] if is_swing else p["ceiling"]
+    floor = p["floor"] if is_swing else p["support"] if pullback else p["trigger"]
+    breakout = not pullback and (not is_swing or item["setup"] != "趨勢回踩")
+    if breakout:
+        floor = max(floor, p["trigger"])
+    no_room = floor*(1+SLIP) > cap or (breakout and level*(1+SLIP) >= cap)
+    near = (not confirmed and not no_room and state in ("等待回踩", "等待觸發", "等待收盤確認")
             and stop < price and abs(level-price) <= min(atr, .03*price))
-    if confirmed:
-        action = "次日複核價格與風控"
-    elif state == "等待回踩":
-        action = f"等回踩 {level:.2f} 守穩"
+    if no_room:
+        label = "風控不符"
+        action = f"進場下限 {floor:.3f} 計入滑價後無可行區間，上限 {cap:.3f}"
+    elif confirmed:
+        label = "跨日確認" if item.get("origin") else "收盤確認"
+        action = f"次日複核，含滑價上限 {cap:.3f}"
+    elif pullback:
+        label = "等待轉強" if item.get("touched") else "等待回踩"
+        action = (f"已回踩，等收紅轉強並守住 {p['support']:.2f}" if item.get("touched")
+                  else f"等縮量回踩 {level:.2f} 並止跌")
     elif state in ("等待觸發", "等待收盤確認"):
-        action = f"看 {level:.2f} 附近量價確認"
+        only = item.get("only_breakout", False)
+        if not is_swing:
+            vol = float(bars[-1][5])
+            vr = vol / max(1, mean(float(b[5]) for b in bars[-21:-1]))
+            opened, prev = float(bars[-1][1]), float(bars[-2][4])
+            if item.get("origin"):
+                other = price > max(prev, opened) and vr >= p["volume_floor"]
+            elif item["setup"] == "強勢平台整理":
+                other = price > prev and vr >= 1.1
+            elif item["setup"] == "強勢支撐回踩":
+                other = price > opened and price >= mean(float(b[4]) for b in bars[-10:])
+            else:
+                other = item["setup"] == "初期止跌轉強" and price > opened and vr >= .9
+            only = (price <= level and vol >= 700000 and vol*price >= 20000000
+                    and other and target is not None)
+        label = "僅差突破" if only else "等待轉強"
+        action = (f"等收盤突破 {level:.2f}" if only else
+                  f"等回踩轉強，觀察 {level:.2f} 或收復五日線" if not breakout else
+                  f"看 {level:.2f} 附近量價確認")
     else:
+        label = state
         action = item["action"]
+    if not is_swing and item["setup"] == "低位收斂觀察" and not item.get("origin") and not no_room:
+        near = False
+        label, action = "等待轉強", "收斂觀察，尚未確認轉強"
+    if not is_swing and target is None and not no_room:
+        near = False
+        label, action = "風控待核", "壓力未知，無法核對盈虧比"
 
     def rr(entry):
         if target is not None and entry > stop and target > entry:
@@ -91,20 +131,23 @@ def describe_plan(item, is_swing, price, atr):
         return None
 
     return dict(source="日線波段" if is_swing else "交易機會",
-                setup=item["setup"], state=state, action=action,
-                stage="confirmed" if confirmed else "near" if near else "wait",
+                setup=item["setup"], state="收盤確認" if confirmed else state, action=action,
+                label=label, pullback=pullback, support=p["support"], origin=item.get("origin"),
+                touched=item.get("touched"), rebuilt=item.get("rebuilt", False),
+                stage="blocked" if no_room else "confirmed" if confirmed else "near" if near else "wait",
                 trigger=p["trigger"], stop=stop, reference=reference, target=target,
                 ceiling=p["cap"] if is_swing else p["ceiling"],
                 risk_atr=round((price-stop)/atr, 2) if atr else None,
                 rr=rr(reference), close_rr=rr(price))
 
 
-def classify(x, s, l, rejected):
-    plans = [describe_plan(item, is_swing, x["close"], x["atr"])
-             for item, is_swing in ((s, True), (l, False)) if item]
-    plans.sort(key=lambda p: ("confirmed", "near", "wait").index(p["stage"]))
+def classify(x, s, routes, rejected, bars):
+    plans = [describe_plan(item, item is s, x["close"], x["atr"], bars)
+             for item in ([s] if s else []) + routes]
+    plans.sort(key=lambda p: (("confirmed", "near", "wait", "blocked").index(p["stage"]),
+                              p["label"] != "僅差突破", not p["origin"]))
     x["plans"] = plans
-    x["stage"] = plans[0]["stage"] if plans else "wait"
+    x["stage"] = plans[0]["stage"] if plans and plans[0]["stage"] != "blocked" else "wait"
     x["reason"] = x["structure"] + "・" + x["direction"]
     if plans:
         x["next"] = plans[0]["action"]
@@ -119,11 +162,13 @@ def classify(x, s, l, rejected):
         reasons.add("波段未形成計畫")
     elif not s["ready"]:
         reasons.add("波段待收盤確認")
-    if not l:
+    if any(p["stage"] == "blocked" for p in plans):
+        reasons.add("風控無可行區間")
+    if not routes:
         reasons.add("機會未形成計畫")
         reasons.update(r.split("：")[-1] for r in rejected)
-    elif not l["is_confirmed"]:
-        reasons.add("機會：" + l["state"])
+    else:
+        reasons.update("機會：" + p["label"] for p in plans if p["source"] == "交易機會")
     return reasons
 
 
@@ -147,36 +192,54 @@ def track(x, previous):
     return {"signature": signature, "stage": x["stage"], "rank": x["rank"]}
 
 
-def build(inputs, day, calendar, snapshots):
+def build(inputs, day, calendar, snapshots, *, eligible_at=None, follow_only=()):
     # Never compare to the future, an earlier build of today, or a stale session.
     dates = sorted({d for d in calendar if d < day})[-9:]
     history = {d: snapshots[d] for d in dates if d in snapshots}
     previous = history.get(dates[-1], {}).get("tracked", {}) if dates else {}
     rows = []
     blocked = Counter()
+    origins = {"markets": sorted({st["market"] for st, _ in inputs}), "plans": {}}
     for stock, bars in inputs:
         if len(bars) < 70 or bars[-1][0] != day:
             continue
         x = features(stock, bars)
         diagnostic = []
         s = swing.identify(stock, bars, diagnostic=diagnostic)
-        l, rejected = lab.find_opportunities(stock, bars)
-        reasons = classify(x, s, l, rejected)
+        routes = []
+        _, rejected = lab.find_opportunities(stock, bars, routes=routes)
+        pending = plan_tracker.pending(routes)
+        if pending:
+            origins["plans"][stock["market"] + ":" + stock["code"]] = pending
+        routes.extend(plan_tracker.follow(stock, bars, dates, history, eligible_at))
+        reasons = classify(x, s, routes, rejected, bars)
         if x["stage"] != "confirmed":
             blocked.update(sorted(reasons.union(diagnostic)))
         rows.append(x)
     rank(rows)
     tracked = {x["code"]: track(x, previous) for x in rows}
-    states = Counter(x["stage"] for x in rows)
     top = rows[:50]
     # A confirmed setup outside the visible top 50 must still be discoverable.
     signals = [x for x in rows if x["stage"] == "confirmed"]
     nearby = [x for x in rows if x["stage"] == "near"]
-    summary = dict(day=day, pool=len(rows), confirmed=len(signals), near=states["near"],
+    tracking = [x for x in rows if any(p["origin"] or p["stage"] == "blocked" for p in x["plans"])]
+    for stock, bars in follow_only:
+        carried = plan_tracker.follow(stock, bars, dates, history, eligible_at)
+        if not carried:
+            continue
+        x = features(stock, bars)
+        classify(x, None, carried, [], bars)
+        x.update(rank=None, update="今日未入掃描池")
+        tracking.append(x)
+        if x["stage"] == "confirmed":
+            signals.append(x)
+        elif x["stage"] == "near":
+            nearby.append(x)
+    summary = dict(day=day, pool=len(rows), confirmed=len(signals), near=len(nearby),
                    above=sum(x["above"] for x in rows), up=sum(x["rising"] for x in rows),
                    down=sum(x["falling"] for x in rows),
                    both_missing=sum(not x["plans"] for x in rows),
                    volume=sum(x["volume"] for x in rows), blocked=dict(blocked.most_common()))
-    history[day] = dict(summary=summary, tracked=tracked)
-    return dict(version=1, candidates=top, signals=signals, nearby=nearby,
+    history[day] = dict(summary=summary, tracked=tracked, lab_origins=origins)
+    return dict(version=1, candidates=top, signals=signals, nearby=nearby, tracking=tracking,
                 sessions=[h["summary"] for h in history.values()]), history

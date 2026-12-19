@@ -43,7 +43,7 @@ def old_diagnostics(items):
     return counts
 
 
-def find_opportunities(stock, bars):
+def find_opportunities(stock, bars, *, routes=None):
     """Return best distinct plan for a stock and diagnostic reasons for each route."""
     if len(bars) < 70:
         return None, ["歷史不足"]
@@ -191,7 +191,10 @@ def find_opportunities(stock, bars):
             rejected.append("低位收斂：結構尚未改善")
     if not plans:
         return None,rejected
-    return max(plans,key=lambda x:(x["score"],-x["risk_pct"],x["setup"])),rejected
+    plans.sort(key=lambda x:(x["is_confirmed"],x["score"],-x["risk_pct"],x["setup"]), reverse=True)
+    if routes is not None:
+        routes.extend(plans)
+    return plans[0],rejected
 
 
 def select(inputs, all_candidates=False):

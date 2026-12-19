@@ -96,6 +96,9 @@ def identify(stock,bars, *, diagnostic=None):
     score=50+20*max(0,1-abs(close-ma10)/(1.5*a))+10*(kind!="初期轉強")+20*ready
     return {"code":stock["code"],"name":stock["name"],"market":stock["market"],
             "setup":kind,"state":state,"ready":ready,"score":round(score,2),
+            "only_breakout":bool(kind!="趨勢回踩" and close<=trigger and bullish and liquid
+                                and close>=floor and (kind!="初期轉強" or close>=ma5)
+                                and vr>=(1.1 if kind=="強勢平台" else .9)),
             "close":close,"ma10":ma10,"ma20":ma20,"support":support,
             "trigger":trigger,"stop":stop,"cap":cap,"floor":floor,
             "risk_pct":risk*100,"risk_atr":(close-stop)/a,

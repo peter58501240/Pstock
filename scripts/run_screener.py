@@ -1277,8 +1277,23 @@ def run():
                 items.append(evaluated)
         try:
             import daily_watch
+            def eligible_at(stock, bars):
+                prior = dict(stock, close=float(bars[-1][4]), volume=float(bars[-1][5]))
+                return legacy_liquidity(prior) or research_liquidity(prior, bars)
+
+            # Track prior plans even when today's volume no longer passes the scan.
+            scanned_codes = {s["code"] for s, _ in lab_inputs}
+            follow_only = []
+            for stock in stocks:
+                if stock["code"] in scanned_codes:
+                    continue
+                status, tail, _ = recent_continuous_history(
+                    history.get(stock["code"], []), daily_calendar, trade_day, min_bars=MIN_BARS)
+                if status == "ready":
+                    follow_only.append((stock, tail))
             report["daily_watch"], watch_history = daily_watch.build(
-                lab_inputs, trade_day, daily_calendar, watch_history)
+                lab_inputs, trade_day, daily_calendar, watch_history,
+                eligible_at=eligible_at, follow_only=follow_only)
         except Exception as exc:
             report["warnings"].append("觀察排行暫無法更新")
             print("Daily watch unavailable: " + str(exc), flush=True)

@@ -62,6 +62,17 @@ def confirm_later_close(p, pullback, touched, opened, close, prev, volume, vr):
     return ok and volume >= 700000 and volume * close >= 20000000
 
 
+def follow_close(p, pullback, touched, bar, prev, volumes):
+    """One completed session, shared by the published tracker and simulation."""
+    o, _, low, close, volume = map(float, bar[1:])
+    if low <= p["stop"]:
+        return "invalidated", touched
+    vr = volume / max(1, mean(volumes[-20:]))
+    touched = touched or (pullback and low <= p["reference"] and vr <= 1)
+    ok = confirm_later_close(p, pullback, touched, o, close, prev, volume, vr)
+    return ("confirmed" if ok else "pending"), touched
+
+
 def simulate(item, prior, future):
     """Frozen end-of-day plan; no fill just because an intraday low touched it.
 
@@ -93,18 +104,14 @@ def simulate(item, prior, future):
             if not available_bar(future,j):
                 return {"status":"missing_data"}
             b=future[j]
-            o,h,l,c,v=map(float,b[1:])
-            if l<=stop:
+            result,touched = follow_close(p,pullback,touched,b,prev,volumes)
+            if result=="invalidated":
                 return {"status":"invalidated"}
-            vr=v/max(1,mean(volumes[-20:]))
-            if pullback and l<=reference and vr<=1:
-                touched=True
-            # Confirmation at close and daily liquidity, never buy on touch.
-            if confirm_later_close(p,pullback,touched,o,c,prev,v,vr):
+            if result=="confirmed":
                 when=j
                 break
-            volumes.append(v)
-            prev=c
+            volumes.append(float(b[5]))
+            prev=float(b[4])
         if when is None:
             return {"status":"no_confirmation"}
     idx=when+1

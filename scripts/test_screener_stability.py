@@ -236,6 +236,44 @@ def timestamp_calendar_test(rs):
     return cases
 
 
+def plan_test():
+    import daily_watch as watch
+    import plan_tracker as tracker
+    prior = fixture_bars()
+    stock = stock_for("2200", prior)
+    p = dict(stop=46, support=47, reference=47.5, ceiling=48, trigger=50,
+             target=53, volume_floor=.9)
+    wait = dict(state="等待回踩", is_confirmed=False, setup="強勢支撐回踩",
+                execution_plan=p, score=90)
+    bars = [["2026-06-01", 48, 49, 47, 47.2, 600000],
+            ["2026-06-02", 47.2, 49, 47.1, 48.1, 1500000]]
+    original = prior[-1][0]
+    pending = tracker.advance(wait, prior, bars[:1], False)
+    assert pending["touched"] == bars[0][0] and not pending["is_confirmed"]
+    ok = tracker.advance(wait, prior, bars, True)
+    assert ok["is_confirmed"] and ok["origin"] == original and ok["rebuilt"]
+    assert tracker.advance(wait, prior, bars + [bars[-1]], False) is None
+    assert tracker.advance(wait, prior, [bars[0], ["2026-06-02",47,49,46,48,1500000]], False) is None
+    assert tracker.advance(wait, prior, [bars[0]]*5, False) is None
+    assert tracker.advance(wait, prior, [bars[0]]*4 + [bars[1]], False)["is_confirmed"]
+    assert tracker.advance(wait, prior, [bars[0]]*5 + [bars[1]], False) is None
+    assert tracker.advance(wait, prior, [bars[1]], False)["is_confirmed"] is False
+    frozen = {original: {"lab_origins": {"markets": ["上櫃"], "plans": {"上櫃:2200": [wait]}}}}
+    dates = [original, bars[0][0]]
+    found = tracker.follow(stock, prior+bars, dates, frozen, lambda *_:False)
+    assert len(found)==1 and not found[0]["rebuilt"] and found[0]["is_confirmed"]
+    assert tracker.follow(stock, prior+bars[1:], dates, frozen, lambda *_:False)==[]
+    x = watch.features(stock, prior+bars)
+    blocked = dict(setup="初期轉強", state="等待收盤確認", ready=False,
+                   stop=46, trigger=49, floor=47, cap=48.9, target=55, support=47)
+    watch.classify(x, blocked, [], [], prior+bars)
+    assert x["stage"]=="wait" and x["plans"][0]["label"]=="風控不符"
+    watch.classify(x, blocked, [wait], [], prior+bars)
+    assert x["stage"]=="near" and x["plans"][0]["label"]=="等待回踩"
+    watch.classify(x, blocked, [wait,dict(ok, score=1)], [], prior+bars)
+    assert x["stage"]=="confirmed" and x["plans"][0]["origin"]==original
+
+
 def watch_test(rs):
     import daily_watch as watch
     bars = fixture_bars()
@@ -270,6 +308,7 @@ def run_self_test(rs, preview_dir=None):
     All stock/date/market inputs are synthetic and network-free. Other historical
     replay functions are stubbed so this is not a market scan or six-round replay.
     """
+    plan_test()
     watch_test(rs)
     good, _ = run_fixture(rs, fail_replay=False)
     assert len(good["daily_watch"]["candidates"]) == 12
