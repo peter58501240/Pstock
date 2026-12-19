@@ -317,18 +317,20 @@ def decode_price_basis(payload):
     return out
 
 
-def cache_read():
+def cache_read(watch=None):
     try:
         with gzip.open(CACHE_PATH, "rt", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict) or data.get("schema") != 1:
             return {}, "", {}
+        if watch is not None and isinstance(data.get("watch_v1"), dict):
+            watch.update(data["watch_v1"])
         return data.get("tickers", {}), str(data.get("refresh_cursor", "")), decode_price_basis(data.get("price_basis", {}))
     except (OSError, ValueError, TypeError):
         return {}, "", {}
 
 
-def cache_write(history, refresh_cursor, price_basis=None):
+def cache_write(history, refresh_cursor, price_basis=None, watch=None):
     CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = CACHE_PATH.with_suffix(".tmp")
     # Keep the existing raw cache schema; adjustment records are optional.
@@ -341,7 +343,7 @@ def cache_write(history, refresh_cursor, price_basis=None):
             stored[code] = (kept, sorted(d for d in splits if d >= min(dates)), valid)
     with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=5) as f:
         json.dump({"schema": 1, "tickers": history, "refresh_cursor": refresh_cursor,
-                   "price_basis": stored}, f, ensure_ascii=False, separators=(",", ":"))
+                   "price_basis": stored, "watch_v1": watch or {}}, f, ensure_ascii=False, separators=(",", ":"))
     tmp.replace(CACHE_PATH)
 
 
@@ -1142,7 +1144,8 @@ def run():
         report["calendar_sources"] = sources
         report["warnings"].extend(calendar_warnings)
 
-        history, refresh_cursor, cached_basis = cache_read()
+        watch_history = {}
+        history, refresh_cursor, cached_basis = cache_read(watch_history)
         # Update existing cache for ALL current stocks, even those below
         # today's volume/turnover filter. The historical backfill is still
         # repeated on EVERY future eligible day (below).
@@ -1272,7 +1275,14 @@ def run():
             evaluated = evaluate(stock, continuous, include_unclassified=True)
             if evaluated and (evaluated["group"] == "A" or legacy_ok):
                 items.append(evaluated)
-        cache_write(history, next_cursor, all_basis)
+        try:
+            import daily_watch
+            report["daily_watch"], watch_history = daily_watch.build(
+                lab_inputs, trade_day, daily_calendar, watch_history)
+        except Exception as exc:
+            report["warnings"].append("觀察排行暫無法更新")
+            print("Daily watch unavailable: " + str(exc), flush=True)
+        cache_write(history, next_cursor, all_basis, watch_history)
         # Official action validation is diagnostic and cannot stop the existing
         # raw-price scanner or change its ranking if an exchange is unavailable.
         official_audit={"status":"unavailable"}

@@ -1,14 +1,109 @@
 <!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Pstock｜每日智慧選股</title><style>
 :root{--ink:#172033;--muted:#65748a;--border:#e2e8f0;--blue:#2563eb}*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Noto Sans TC","Microsoft JhengHei",sans-serif}.wrap{max-width:1150px;margin:auto;padding:20px 14px 40px}a{color:var(--blue);font-weight:700;text-decoration:none}h1{font-size:26px;margin:5px 0}h2{font-size:18px;margin:22px 0 10px}.muted,small{color:var(--muted)}.toolbar{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}button,.linkbtn{border:1px solid var(--border);border-radius:10px;background:#fff;color:var(--ink);padding:9px 13px;font:inherit;font-weight:700;cursor:pointer}button[aria-pressed=true]{background:#1b2b44;color:#fff;border-color:#1b2b44}.notice{padding:12px 15px;border-radius:12px;background:#eaf1ff;margin:12px 0}.notice.warn{background:#fff4df;color:#855309}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.card{background:white;border:1px solid var(--border);border-radius:14px;padding:16px;min-width:0}.card h3{margin:0;font-size:20px}.head{display:flex;justify-content:space-between;gap:8px}.numbers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}.numbers strong{display:block;font-size:17px;overflow-wrap:anywhere}.score{font-size:25px;font-weight:800}.action{border-top:1px solid var(--border);padding-top:9px;margin-bottom:8px}.good{color:#087f52}.wait{color:#94600c}.summary{font-size:24px;font-weight:800}.note{font-size:12px;color:var(--muted)}.cards{margin-top:12px}input{border:1px solid var(--border);border-radius:10px;padding:9px 12px;font:inherit;max-width:100%;width:200px}.stats{grid-template-columns:repeat(4,minmax(0,1fr))}@media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.cards{grid-template-columns:1fr}.wrap{padding:15px 10px}.card{padding:13px}.summary{font-size:20px}.toolbar{gap:6px}button,.linkbtn{padding:8px 10px}}
-</style></head><body><main class="wrap"><a href="index.html">← Pstock 投資儀表板</a><h1>每日智慧選股</h1><div class="muted">收盤後找合理位置，隔日研究｜研究名單不是買進指令，策略尚未證明正期望值。</div><nav class="toolbar"><a class="linkbtn" href="screener-legacy.html">舊版 A／B／C・原三條件</a><a class="linkbtn" href="opportunities.html">六輪研究與回測報告</a><button id="refresh" type="button">重新讀取資料</button></nav>
-<div id="status" class="notice" role="status" aria-live="polite">讀取資料中…</div><div id="stats" class="grid stats"></div>
-<h2>今日研究名單</h2><div class="toolbar"><button id="swing" aria-pressed="true">日線波段</button><button id="lab" aria-pressed="false">交易機會</button><input id="query" aria-label="搜尋本頁前10名" placeholder="搜尋本頁代號／名稱"></div><div id="scope" class="muted"></div><div id="cards" class="grid cards"></div><p class="note">兩份名單各最多10檔，可能重疊；不為湊數放寬門檻。收盤確認仍須隔日複核價格、型態及風險。未知壓力不虛構盈虧比，跳空可能超過預估停損。歷史研究結果請見研究報告。</p></main>
+body{background:#f3f6fa}
+.wrap{max-width:1080px}
+header,.line,.tools,.tabs,.limits,.foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.line,.tools{justify-content:space-between}
+header{padding:6px 0 14px}
+h1{font-size:27px;letter-spacing:.02em}
+.notice{margin:0 0 14px;padding:8px 12px;font-size:13px}
+.overview{background:#112842;color:white;border-radius:18px;padding:19px 22px}
+.overview small{color:#b4cae2;letter-spacing:.04em}
+.totals{display:flex;margin-top:16px}
+.totals button{flex:1;text-align:left;color:#d0deef;background:none;border:0;border-radius:0;border-left:1px solid #40556c;padding:0 18px}
+.totals button:first-child{border:0;padding-left:0}
+.totals strong{display:block;font-size:30px;line-height:1.25;color:white;font-variant-numeric:tabular-nums}
+.totals button:nth-child(2) strong{color:#ffce88}
+.totals button:last-child strong{color:#66e3c3}
+.tabs{margin:16px 0 10px;gap:5px}
+.tabs button,.limits button{padding:7px 12px}
+.tabs button[aria-pressed=true],.limits button[aria-pressed=true]{background:#1558c4;border-color:#1558c4}
+.tools{margin-bottom:8px}
+.limits{gap:4px}
+.foot{margin:20px 0}
+[hidden]{display:none!important}
+.watch{display:grid;gap:10px;margin-top:12px}
+.pick{display:grid;grid-template-columns:36px minmax(0,1fr);gap:10px;padding:15px 18px;background:#fff;border:1px solid #dce4ed;border-radius:14px}
+.rank{font-size:17px;color:#42648d;font-weight:750;font-variant-numeric:tabular-nums}
+.ticker{font-size:18px;color:#152b47}
+.badge{font-weight:700;font-size:13px;border-radius:7px;padding:3px 9px;background:#eff3f8;color:#526782}
+.near{background:#fff2d9;color:#93550c}
+.confirmed{background:#ddf7ed;color:#04644b}
+.reason{margin:5px 0;color:#4f6178}
+.pick details{margin-top:7px}
+summary{cursor:pointer;color:#225ba9;font-weight:600}
+.details{border-top:1px solid var(--border);margin-top:8px;padding-top:9px}
+.diag{margin-top:16px;background:white;padding:12px 16px;border:1px solid var(--border);border-radius:12px}
+.diag p{margin:7px 0}
+button:hover,.linkbtn:hover{border-color:#779bc9}
+@media(max-width:600px){
+ header{padding-top:0}h1{font-size:22px}
+ .tabs{display:grid;grid-template-columns:repeat(3,1fr)}
+ .tabs button,.limits button{padding:7px;font-size:13px}
+ .tools input{width:130px;flex:1;min-width:90px}
+ .pick{padding:12px 10px;grid-template-columns:25px minmax(0,1fr);gap:6px}
+ .overview{padding:14px}.totals button{padding:0 9px;font-size:13px}.totals strong{font-size:24px}
+ .ticker{font-size:16px}.reason{font-size:13px}.badge{font-size:12px}
+ .rank{font-size:14px}
+}
+</style></head><body><main class="wrap">
+<header><div><a href="index.html">← Pstock 投資儀表板</a><h1>每日智慧選股</h1></div>
+<button id="refresh" type="button">重新讀取</button></header>
+<div id="status" class="notice" role="status" aria-live="polite">讀取資料中…</div>
+<div id="overview" class="overview" hidden></div>
+<nav class="tabs" aria-label="切換名單">
+<button id="watch" aria-pressed="true">優先觀察</button><button id="near">接近買點</button><button id="confirmed">已出訊號</button>
+<button id="swing">日線波段</button><button id="lab">交易機會</button><button id="changed">今日變化</button>
+</nav>
+<div class="tools"><div class="limits" id="limits"><button>前 5</button><button>前 10</button><button>前 50</button></div>
+<input id="query" type="search" aria-label="搜尋名單代號或名稱" placeholder="代號或名稱"></div>
+<div id="scope" class="muted"></div><div id="cards" class="watch"></div>
+<div id="diagnostics"></div>
+<p class="muted">觀察排名不等於買點。已出訊號僅表示收盤條件成立，隔日成交價、流動性與交易限制仍待確認，跳空可能超過失敗線。</p>
+<div id="stats" class="grid stats"></div>
+<nav class="foot"><a class="linkbtn" href="screener-legacy.html">舊版 A／B／C・原三條件</a><a class="linkbtn" href="opportunities.html">六輪研究與回測報告</a></nav></main>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),e=s=>String(s??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt=(n,d=2)=>typeof n==="number"&&Number.isFinite(n)?n.toFixed(d):"—";
 const percent=n=>Number.isFinite(n)?fmt(n)+"%":"—";
-let payload=null,mode="swing",generation=0;
+let payload=null,mode="watch",generation=0,limit=5;
+const stages={confirmed:"已出訊號",near:"接近買點",wait:"仍需等待"};
+const modes=["watch","near","confirmed","swing","lab","changed"];
+const rr=value=>Number.isFinite(value)?fmt(value)+"R":"未能估算";
+function planHtml(p){
+ return '<div class="details"><b>'+e(p.source)+' · '+e(p.setup)+' ｜ '+e(p.state)+'</b>'+
+ '<div>'+e(p.action)+'，失敗線 '+fmt(p.stop,3)+'</div>'+
+ '<div>觸發 '+fmt(p.trigger,3)+' ｜ 參考 '+fmt(p.reference,3)+' ｜ 風控上限 '+fmt(p.ceiling,3)+'</div>'+
+ '<div>壓力 '+fmt(p.target,3)+' ｜ 參考價盈虧比 '+rr(p.rr)+' ｜ 收盤盈虧比 '+rr(p.close_rr)+'</div>'+
+ '<div>收盤距失敗線 '+fmt(p.risk_atr)+' ATR ｜ 實際成交價未定</div></div>';
+}
+function pickHtml(x){
+ const plan=x.plans[0],ref=plan?plan.source+" · "+plan.setup:x.position;
+ return '<article class="pick"><div class="rank">'+String(x.rank).padStart(2,"0")+'</div><div>'+
+ '<div class="line"><div><a class="ticker" href="index.html?stock='+encodeURIComponent(x.code)+'">'+e(x.name)+' '+e(x.code)+' ↗</a>　'+fmt(x.close)+' <small>'+(x.change>0?"+":"")+percent(x.change)+'</small></div>'+
+ '<span class="badge '+e(x.stage)+'">'+e(stages[x.stage])+'</span></div>'+
+ '<div class="reason">'+e(x.today||x.update)+' ｜ '+e(x.reason)+' ｜ '+e(ref)+'</div>'+
+ '<b>'+e(x.next)+'</b> · '+(plan?"失敗線 ":"跌破近五日低點需重評 ")+fmt(x.invalid,plan?3:2)+
+ '<details><summary>觀察分 '+fmt(x.score,1)+' · '+(x.plans.length?x.plans.length+' 套計畫':'查看依據')+'</summary>'+
+ '<div class="details">'+e(x.market)+' · '+e(x.position)+' ｜ 20 日漲跌 '+percent(x.ret*100)+'<br>'+
+ ['月線方向','低點變化','相對強弱','量能'].map((k,i)=>k+' '+fmt(x.parts[i],1)).join(' ／ ')+
+ '<br>乖離扣 '+fmt(x.heat,1)+' 分 · 扣分前第 '+x.raw_rank+' 名</div>'+
+ (x.plans.map(planHtml).join("")||'<div class="details">兩套策略均未形成交易計畫，近五日低點只供觀察。</div>')+
+ '</details></div></article>';
+}
+function diagnostics(sessions){
+ const s=sessions.at(-1);
+ const zero=sessions.filter(d=>d.pool&&d.confirmed===0).length;
+ return '<details class="diag"><summary>訊號追蹤與未確認原因 · 已記錄 '+sessions.length+' 日</summary>'+
+ '<p>近 '+sessions.length+' 個已記錄交易日，有 '+zero+' 日掃描池有資料但未出訊號。僅統計本次涵蓋市場，缺漏不代表沒機會。</p>'+
+ sessions.slice().reverse().map(d=>'<details><summary>'+e(d.day)+' ｜ 掃描 '+d.pool+' · 接近 '+d.near+' · 確認 '+d.confirmed+'</summary>'+
+ '<p>月線以上 '+d.above+' · 上漲 '+d.up+' · 下跌 '+d.down+' · 總量 '+fmt(d.volume/1000000,1)+' 百萬股</p>'+
+ '<p>兩套都未形成計畫 '+d.both_missing+' 檔。下列為未確認股票的條件紀錄，同股可有多個原因，不可相加。</p>'+
+ Object.entries(d.blocked).map(([k,v])=>e(k)+' '+v+' 檔').join(' ／ ')+'</details>').join("")+'</details>'+
+ '<details class="diag"><summary>排名、接近與確認怎麼看？</summary><p>只採交易日連續、量價通過初篩的股票。月線五日變化、近五日低點相對前十日、20 日報酬在掃描池的排名、20 日上漲日成交量占漲跌日總量，各 25 分。前兩項以一個 ATR 為尺度。超出十日線 7% 或月線 8% 的部分只扣一次，每 ATR 扣 5 分，最多 10 分。</p>'+
+ '<p>日線波段或交易機會有一套收盤確認即標已出訊號。同股只列一次，保留各自計畫。未確認且距觸發或回踩參考價在 1 ATR 和 3% 內、未破失敗線才標接近；不代表已通過成交檢查。狀態按日重算，不按天數刪除觀察資格。</p></details>';
+}
 function marketScope(p){const d=p.market_dates||{},day=p.market_date;return {full:!!day&&d["上市"]===day&&d["上櫃"]===day,markets:["上市","上櫃"].filter(m=>!!day&&d[m]===day)}}
 function render(){
  const p=payload;if(!p)return;
@@ -21,9 +116,39 @@ function render(){
  const stats=[["有效掃描",usable?(p.history_ready??0)+" / "+(p.eligible??0):"—",scope.full?"當日兩市場初篩":"僅最新日期市場"],["日線波段研究",count(s?.qualified,sr),"收盤確認 "+count(s?.confirmed,sr)],["交易機會研究",count(l?.diagnostics?.qualified,lr),"顯示各策略前10名"],["舊版合格候選",count(p.candidates?.length,usable),"原三條件 "+count(p.classic_total,usable)]];
  $("stats").innerHTML=stats.map(([k,v,n])=>'<div class="card"><small>'+e(k)+'</small><div class="summary">'+e(v)+'</div><small>'+e(n)+'</small></div>').join("");
  const ready=mode==="swing"?sr:lr,rows=ready?(mode==="swing"?s.candidates:l.candidates)||[]:[];
- $("swing").setAttribute("aria-pressed",String(mode==="swing"));$("lab").setAttribute("aria-pressed",String(mode==="lab"));
  $("scope").textContent=(scope.full?"兩市場":"部分市場（"+(scope.markets.join("、")||"未確認")+"）")+"｜"+(mode==="swing"?"日線波段":"交易機會")+"前"+rows.length+"名";
- const q=$("query").value.trim(),list=rows.filter(x=>!q||String(x.code).includes(q)||String(x.name).includes(q));
+ const w=usable&&p.daily_watch?.version===1?p.daily_watch:null;
+ const legacy=mode==="swing"||mode==="lab";
+ for(const id of modes) $(id).setAttribute("aria-pressed",String(mode===id));
+ $("overview").hidden=!w;
+ $("limits").hidden=mode!=="watch"&&mode!=="changed";
+ $("stats").hidden=!legacy;
+ $("cards").className=legacy?"grid cards":"watch";
+ $("diagnostics").innerHTML=w?diagnostics(w.sessions):"";
+ const q=$("query").value.trim();
+ const match=x=>!q||String(x.code).includes(q)||String(x.name).includes(q);
+ if(w){
+   const s=w.sessions.at(-1);
+   $("overview").innerHTML='<small>'+e(s.day)+' 收盤 ｜ '+(scope.full?"兩市場":"部分市場")+'掃描 '+s.pool+' 檔 · 收盤訊號非成交</small>'+
+    '<div class="totals">'+[["watch","觀察榜",w.candidates.length],["near","接近買點",s.near],["confirmed","已出訊號",s.confirmed]].map(([id,t,n])=>'<button data-mode="'+id+'">'+t+'<strong>'+n+'</strong></button>').join("")+'</div>';
+   $("overview").querySelectorAll("button").forEach(b=>b.onclick=()=>switchMode(b.dataset.mode));
+ }
+ if(!legacy){
+   if(!w){
+     $("scope").textContent="";
+     $("cards").textContent="觀察資料尚未就緒，請查看日線波段與交易機會分頁。";
+     return;
+   }
+   const changed=w.candidates.filter(x=>x.today||!["延續觀察","尚無前次紀錄","首次追蹤"].includes(x.update));
+   const base=mode==="confirmed"?w.signals:mode==="near"?w.nearby:mode==="changed"?changed:w.candidates;
+   const list=base.filter(match).slice(0,q||$("limits").hidden?base.length:limit);
+   $("scope").textContent=(mode==="watch"?"觀察榜":mode==="changed"?"觀察榜狀態變化":"全掃描池 · "+stages[mode])+" ｜ 顯示 "+list.length+" / "+base.length+" 檔 · 左側為觀察排名";
+   $("cards").innerHTML=list.map(pickHtml).join("")||'<div class="card">'+
+    (q?"此名單沒有相符股票。":!w.sessions.at(-1).pool?"沒有足夠資料，無法判定。":
+     mode==="changed"?"尚無可比較的狀態變化。":mode==="confirmed"?"本次掃描未見收盤確認，可切換「接近買點」或展開未確認原因。":"本次掃描暫無符合此狀態的股票，可查看優先觀察。")+'</div>';
+   return;
+ }
+ const list=rows.filter(match);
  const metric=(k,v)=>"<div><small>"+e(k)+"</small><strong>"+e(v)+"</strong></div>";
  $("cards").innerHTML=list.length?list.map(x=>{
  const isSwing=mode==="swing",confirmed=isSwing?x.ready:x.is_confirmed;
@@ -34,7 +159,21 @@ function render(){
 async function load(){
  const token=++generation;$("status").textContent="讀取最新已發布資料…";
  try{const r=await fetch("data/screener.json?v="+Date.now(),{cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);const p=await r.json();if(token!==generation)return;payload=p;render();}
- catch(ex){if(token!==generation)return;payload=null;$("status").className="notice warn";$("status").textContent="讀取失敗："+ex.message;$("stats").textContent="";$("cards").textContent="";$("scope").textContent="";}
+ catch(ex){if(token!==generation)return;payload=null;$("overview").hidden=true;$("diagnostics").textContent="";$("status").className="notice warn";$("status").textContent="讀取失敗："+ex.message;$("stats").textContent="";$("cards").textContent="";$("scope").textContent="";}
 }
-$("swing").onclick=()=>{mode="swing";render()};$("lab").onclick=()=>{mode="lab";render()};$("query").oninput=render;$("refresh").onclick=load;load();
+function switchMode(next){
+ mode=next;$("query").value="";render();
+}
+for(const id of modes) $(id).onclick=()=>switchMode(id);
+const options=Array.from($("limits").querySelectorAll("button"));
+function setLimit(n){
+ limit=n;
+ options.forEach((b,i)=>b.setAttribute("aria-pressed",String([5,10,50][i]===n)));
+ render();
+}
+options.forEach((b,i)=>b.onclick=()=>setLimit([5,10,50][i]));
+setLimit(5);
+$("query").oninput=render;
+$("refresh").onclick=load;
+load();
 </script></body></html>

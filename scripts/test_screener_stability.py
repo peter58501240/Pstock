@@ -236,13 +236,43 @@ def timestamp_calendar_test(rs):
     return cases
 
 
+def watch_test(rs):
+    import daily_watch as watch
+    bars = fixture_bars()
+    dates = [b[0] for b in bars]
+    inputs = [(stock_for(str(2200+i), bars), bars) for i in range(55)]
+    inputs[-1] = (inputs[-1][0], [*bars[:-1], [*bars[-1][:5], 1_200_000]])
+    first, saved = watch.build(inputs, dates[-1], dates, {})
+    assert len(first["candidates"]) == 50
+    assert any(x["rank"] > 50 and x["code"] == "2254" for x in first["signals"])
+    assert watch.build(inputs, dates[-1], dates, saved)[0] == first
+    prior = [(s, b[:-1]) for s,b in inputs]
+    _, yesterday = watch.build(prior, dates[-2], dates, {})
+    with tempfile.TemporaryDirectory() as tmp, patch.object(rs, "CACHE_PATH", Path(tmp)/"test.gz"):
+        rs.cache_write({}, "", watch=yesterday)
+        loaded = {}
+        rs.cache_read(loaded)
+        assert loaded == yesterday
+    today, _ = watch.build(inputs, dates[-1], dates, loaded)
+    assert len(today["sessions"]) == 2
+    assert today["signals"][-1]["update"] == "新確認"
+    with patch.object(swing, "identify", return_value=None), patch.object(lab, "find_opportunities", return_value=(None, [])):
+        empty, _ = watch.build(inputs, dates[-1], dates, loaded)
+    assert not empty["signals"] and not empty["nearby"]
+    assert [(r["code"], r["score"]) for r in empty["candidates"]] == [
+        (r["code"], r["score"]) for r in today["candidates"]]
+    assert all(0 <= r["heat"] <= 10 for r in today["candidates"])
+
+
 def run_self_test(rs, preview_dir=None):
     """Exercise real parser, gzip cache, production run/select, and error isolation.
 
     All stock/date/market inputs are synthetic and network-free. Other historical
     replay functions are stubbed so this is not a market scan or six-round replay.
     """
+    watch_test(rs)
     good, _ = run_fixture(rs, fail_replay=False)
+    assert len(good["daily_watch"]["candidates"]) == 12
     failed, _ = run_fixture(rs, fail_replay=True)
     g, f = good["swing_benchmark"], failed["swing_benchmark"]
     expected_codes = ["2101", "2103", "2105", "2107", "2109", "2111",

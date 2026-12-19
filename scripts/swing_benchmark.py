@@ -14,7 +14,11 @@ VERSION = "eod_swing_v1_exit_audit"
 HOLD = 10
 LIMIT = 10
 
-def identify(stock,bars):
+def identify(stock,bars, *, diagnostic=None):
+    def miss(reason):
+        if diagnostic is not None:
+            diagnostic.append("波段：" + reason)
+        return None
     if len(bars)<70:
         return None
     c=[float(b[4]) for b in bars]
@@ -23,7 +27,7 @@ def identify(stock,bars):
     v=[float(b[5]) for b in bars]
     a=atr14(bars)
     if not a or not isfinite(a) or a<=0:
-        return None
+        return miss("波動不足")
     close=c[-1]
     ma5,ma10,ma20,ma60=(mean(c[-n:]) for n in (5,10,20,60))
     trend=ma20>mean(c[-23:-3]) and ma20>=ma60
@@ -32,9 +36,9 @@ def identify(stock,bars):
     # Research only when price is near the short average, not far from support.
     # These are explicit exploratory structural definitions, not optimized cutoffs.
     if close>min(ma10*1.07,ma20*1.08) or close<ma10-a:
-        return None
+        return miss("乖離過高" if close>ma10 else "低於短線支撐")
     if abs(close-ma10)>1.5*a:
-        return None
+        return miss("距十日線過遠")
     liquid=v[-1]>=700000 and v[-1]*close>=20000000
     kind=None
     support=None
@@ -69,18 +73,18 @@ def identify(stock,bars):
             trigger=max(h[-4:-1])
             confirmed=bullish and close>trigger and close>=max(ma5,ma10) and vr>=.9
     if kind is None:
-        return None
+        return miss("未形成型態")
     # At least one ATR from reference close AND below actual local low.
     # This is a volatility-aware initial stop, not a guarantee of execution.
     stop=min(support-.25*a,close-a)
     if not 0<stop<close:
-        return None
+        return miss("失敗線無效")
     risk=(close-stop)/close
     if risk>.08:
-        return None
+        return miss("風險超過 8%")
     cap=min(stop/.92,ma10*1.07,ma20*1.08)
     if close>cap+1e-9:
-        return None
+        return miss("超過價格上限")
     floor=max(ma10,support,stop)
     if confirmed and kind in ("強勢平台","初期轉強"):
         floor=max(floor,trigger)
