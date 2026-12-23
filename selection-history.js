@@ -52,7 +52,7 @@ function card(code,i){
  "ATR14":x.atr??m.atr,"20 日漲幅 %":(x.ret??m.ret)*100,"量（股）":x.volume??m.volume,"前20日均量":m.avg,
  "量比（前20日）":m.avg?m.volume/m.avg:null,"RSI14":m.rsi,"MACD 柱":m.macd_hist,
  "OBV 20日增減":m.obv20,"近五日低點":x.low,"重評價":x.invalid})+
- text(x.next)+ (x.plans||[]).map(plan).join(""))+strategies+"</article>";
+ text(x.supplement&&"附加指標以截至該日的連續行情補算，原始評分不變",x.next)+ (x.plans||[]).map(plan).join(""))+strategies+"</article>";
 }
 
 function render(){

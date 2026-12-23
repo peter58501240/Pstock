@@ -43,4 +43,11 @@ class TestArchive(unittest.TestCase):
             self.assertEqual(result["bars"]["0001"][0],[10,11,9,10])
             self.assertIsNone(result["bars"]["0001"][1])
             self.assertEqual(read(start)[dates[69]],original)
+            from selection_archive import enrich
+            row = dict(original["rows"]["0001"])
+            del row["metrics"]
+            enrich({"0001":row}, dates, {"0001":bars}, dates[69], True)
+            self.assertTrue(row["supplement"])
+            self.assertEqual(row["reason"],"原始")
+            self.assertEqual(row["metrics"]["ma20"],10)
 

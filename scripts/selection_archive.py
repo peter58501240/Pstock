@@ -69,18 +69,33 @@ def snapshot(p, calendar, history, version):
             lists[key].append(code)
             row = rows.setdefault(code, {k:x[k] for k in ("code","name","market","close")})
             row[key] = dict(x)
+    enrich(rows, calendar, history, p["market_date"])
+    return dict(day=p["market_date"], updated=p["updated_at"], version=version,
+                status=p["status"], summary=w["sessions"][-1], lists=lists, rows=rows)
+
+
+def enrich(rows, calendar, history, day, supplement=False):
+    count = 0
     for code, row in rows.items():
-        status, tail, _ = recent_continuous_history(history.get(code, []), calendar, p["market_date"])
+        if "metrics" in row:
+            continue
+        status, tail, _ = recent_continuous_history(history.get(code, []), calendar, day)
         m = {}
         if status=="ready" and tail[-1][4]==row["close"]:
             m = indicators(tail)
+            if (row.get("volume",m["volume"])!=m["volume"]
+                    or abs((row.get("atr") or m["atr"])-m["atr"])>1e-6
+                    or abs(row.get("ret",m["ret"])-m["ret"])>1e-6):
+                continue
             row["metrics"] = m
+            count += 1
+            if supplement:
+                row["supplement"] = True
         for key in ("lab","swing"):
-            if key in row:
+            if key in row and not row[key].get("points"):
                 x = row[key]
                 x["points"] = breakdown(x, m, key)
-    return dict(day=p["market_date"], updated=p["updated_at"], version=version,
-                status=p["status"], summary=w["sessions"][-1], lists=lists, rows=rows)
+    print(f"Verified {count} indicator sets for {day}")
 
 
 def capture(root, p, calendar, history, version=None):
@@ -106,6 +121,13 @@ def capture(root, p, calendar, history, version=None):
         snap = snapshot(p, calendar, history, version or os.environ["GITHUB_SHA"])
         load(day[:7]+".json")[day] = snap
         index[day] = len(snap["rows"])
+    # The first two releases predate indicator export. Fill missing display
+    # fields only from a matching as-of window. Never re-select or re-rank.
+    for old in sorted(index)[-20:]:
+        if old in calendar and not load(old[:7]+".json")[old].get("indicator_schema"):
+            enrich(load(old[:7]+".json")[old]["rows"], calendar, history, old, True)
+            if any("metrics" in x for x in load(old[:7]+".json")[old]["rows"].values()):
+                load(old[:7]+".json")[old]["indicator_schema"] = 1
     # Separate price paths: dates come exclusively from the verified session calendar.
     # Never overwrite a captured quote or manufacture a bar on a suspended day.
     for start in sorted(index):
