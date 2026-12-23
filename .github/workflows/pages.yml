@@ -68,6 +68,8 @@ jobs:
           node --check /tmp/screener.js
           node --check /tmp/screener-legacy.js
           node --check /tmp/opportunities.js
+          node --check selection-history.js
+          python -m unittest discover -s scripts -p test_selection_archive.py
       - name: Smoke-test live market screener (PR only)
         if: github.event_name == 'pull_request'
         env:
@@ -121,8 +123,15 @@ jobs:
           restore-keys: |
             pstock-market-history-v1-
 
+      - name: Restore published selection snapshots (data only)
+        uses: actions/checkout@v4
+        with:
+          ref: archive-history
+          path: data/archive
+          persist-credentials: false
       - name: Build daily A/B/C stock screener
         env:
+          PSTOCK_ARCHIVE: data/archive
           SCREENER_HISTORY_PATH: ${{ runner.temp }}/pstock-screener-history.json.gz
           SCREENER_REFRESH_LIMIT: "800"
         run: python scripts/run_screener.py
@@ -137,6 +146,12 @@ jobs:
       - name: Record refresh quality for the published website
         run: python scripts/refresh_gate.py write
 
+      - name: Stage archive changes for successful deployments only
+        uses: actions/upload-artifact@v4
+        with:
+          name: selection-snapshots
+          path: data/archive/*.json
+          retention-days: 1
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
@@ -178,3 +193,25 @@ jobs:
         run: |
           echo "::error::GitHub Pages deployment failed twice; uploaded artifact was not published."
           exit 1
+
+  persist:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: archive-history
+      - uses: actions/download-artifact@v4
+        with:
+          name: selection-snapshots
+      - name: Save published snapshots separately from main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- '*.json'
+          if ! git diff --cached --quiet; then
+            git commit -m "Save published selection history for run $GITHUB_RUN_ID"
+            git push origin HEAD:archive-history
+          fi

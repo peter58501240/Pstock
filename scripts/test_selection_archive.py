@@ -1,0 +1,44 @@
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+from selection_archive import capture, read
+
+
+class TestArchive(unittest.TestCase):
+    def test_capture(self):
+        dates = [(date(2026,1,1)+timedelta(days=i)).isoformat() for i in range(92)]
+        bars = [[d,10,11,9,10,100] for d in dates]
+        x = dict(code="0001",close=10,name="測試",market="上市",score=82,reason="原始")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def save(i,partial=False):
+                day = dates[i]
+                report=dict(market_date=day, market_scope_complete=not partial,
+                            market_dates={"上市":day,"上櫃":day},updated_at=day,status="ready",
+                            daily_watch=dict(sessions=[dict(day=day,pool=1)],candidates=[x],
+                                             signals=[x],nearby=[],tracking=[]),
+                            swing_benchmark=dict(candidates=[],status="ready"),
+                            opportunity_lab=dict(candidates=[],status="ready"))
+                capture(root,report,dates[:i+1],{"0001":bars[:i+1]},"test")
+            save(69)
+            month = dates[69][:7]
+            start = root/(month+".json")
+            before = start.read_bytes()
+            x["reason"]="改版"
+            save(69)
+            self.assertEqual(before,start.read_bytes())
+            original = read(start)[dates[69]]
+            self.assertEqual(original["rows"]["0001"]["metrics"]["ma20"],10)
+            self.assertEqual(len(original["rows"]),1)
+            save(70,True)
+            self.assertNotIn(dates[70],read(root/"index.json"))
+            bars[71][4]=None
+            save(91)
+            result = read(root/(month+"-returns.json"))[dates[69]]
+            self.assertEqual(result["dates"],dates[70:90])
+            self.assertEqual(result["bars"]["0001"][0],[10,11,9,10])
+            self.assertIsNone(result["bars"]["0001"][1])
+            self.assertEqual(read(start)[dates[69]],original)
+

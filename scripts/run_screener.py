@@ -1627,6 +1627,13 @@ def run():
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(json.dumps(report, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"Wrote {OUTPUT}", flush=True)
+    # Optional post-run export only. Never feed archived information into scoring.
+    if os.getenv("PSTOCK_ARCHIVE") and report.get("daily_watch"):
+        try:
+            from selection_archive import capture
+            capture(Path(os.environ["PSTOCK_ARCHIVE"]), report, daily_calendar, history)
+        except Exception as exc:
+            print(f"::warning::Selection archive unavailable: {exc}", flush=True)
     return report
 
 

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-Hant"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>歷史選股 · Pstock</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#09131f;color:#eaf2ff;font:15px/1.65 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;padding:22px 15px 60px}a{color:#7ae7db;text-decoration:none}
+header,nav,.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{justify-content:space-between}h1{font-size:28px;margin:16px 0 4px}h3,p{margin:7px 0}
+small,footer,.dim{color:#a5bad2;font-size:13px}
+button,input,select{color:inherit;background:#11243a;padding:10px;border:1px solid #2a445e;border-radius:9px;font:inherit;color-scheme:dark;min-width:0;max-width:100%}
+button,summary{cursor:pointer}button:disabled{opacity:.4;cursor:default}button[aria-pressed=true]{background:#72e6ce;color:#092329;border-color:transparent;font-weight:bold}
+nav{margin:15px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:7px;margin:10px 0}
+.grid div{background:#0b1929;border-radius:8px;padding:8px;overflow-wrap:anywhere}.grid b{display:block;font-size:17px}
+article{background:#112237;padding:16px;border:1px solid #243c56;border-radius:14px;margin:12px 0}
+strong{font-size:19px}em{color:#70ebcf;font-style:normal;margin-left:auto}
+summary{padding:9px 0;color:#93cafa}details{border-top:1px solid #294057}
+.up{color:#ff9397}.down{color:#58dec0}.warn{color:#ffd494}
+#stats{background:#132b40;border-radius:12px;padding:12px;margin:14px 0}
+@media(max-width:540px){.grid{grid-template-columns:repeat(2,1fr)}button,input,select{font-size:14px;padding:8px}article{padding:12px}}
+</style></head>
+<body><main>
+<header><a href="index.html">Pstock ／ 投資儀表板</a><a href="screener.html">今日智慧選股 →</a></header>
+<h1>歷史選股</h1>
+<p class="dim">依行情日回看當時的推薦。切換日期不會重算或改寫選股。</p>
+<div class="line"><button id="prev" disabled>‹ 前一筆</button><input id="day" type="date" aria-label="行情日" disabled><button id="next" disabled>後一筆 ›</button><select id="saved" aria-label="已存日期"></select></div>
+<div id="stats" role="status">讀取存檔中…</div>
+<nav id="tabs"></nav>
+<div class="line"><input id="query" type="search" placeholder="在此名單搜尋代號或名稱" aria-label="搜尋股票"><small id="count"></small></div>
+<p class="dim">以推薦日收盤為起點，顯示後續交易日未還原漲跌，不含成本或股息，並非成交損益。高低點最多追蹤 20 個交易日。</p>
+<section id="cards"></section><footer id="foot"></footer>
+</main><script src="selection-history.js"></script></body></html>
