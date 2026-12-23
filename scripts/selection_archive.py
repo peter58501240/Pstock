@@ -4,7 +4,7 @@ import os
 from datetime import date
 from statistics import mean
 
-from history_integrity import valid_bar
+from history_integrity import valid_bar, recent_continuous_history
 from trade_quality import atr14
 
 
@@ -13,11 +13,22 @@ def read(path):
 
 
 def indicators(bars):
+    from run_screener import ema
     c = [float(b[4]) for b in bars]
     v = [float(b[5]) for b in bars]
+    weighted = [(b[2]+b[3]+2*b[4])/4 for b in bars]
+    dif = [a-b for a,b in zip(ema(weighted,12), ema(weighted,26))]
+    delta = [b-a for a,b in zip(c,c[1:])]
+    gain = mean(max(d,0) for d in delta[:14])
+    loss = mean(max(-d,0) for d in delta[:14])
+    for d in delta[14:]:
+        gain = (gain*13+max(d,0))/14
+        loss = (loss*13+max(-d,0))/14
     ma = {f"ma{n}": mean(c[-n:]) for n in (5, 10, 20, 60)}
     return dict(**ma, slope=ma["ma20"]-mean(c[-25:-5]), atr=atr14(bars),
                 avg=mean(v[-21:-1]), volume=v[-1], ret=c[-1]/c[-21]-1,
+                macd_hist=dif[-1]-ema(dif,9)[-1],
+                rsi=100*gain/(gain+loss) if gain+loss else None,
                 obv20=sum((1 if c[i]>c[i-1] else -1 if c[i]<c[i-1] else 0)*v[i]
                           for i in range(-20, 0)),
                 trend_ok=ma["ma20"]>mean(c[-23:-3]) and ma["ma20"]>=ma["ma60"]
@@ -59,10 +70,9 @@ def snapshot(p, calendar, history, version):
             row = rows.setdefault(code, {k:x[k] for k in ("code","name","market","close")})
             row[key] = dict(x)
     for code, row in rows.items():
-        tail = history.get(code, [])[-70:]
+        status, tail, _ = recent_continuous_history(history.get(code, []), calendar, p["market_date"])
         m = {}
-        if (len(tail)==70 and [b[0] for b in tail]==calendar[-70:]
-                and all(valid_bar(b) for b in tail) and tail[-1][4]==row["close"]):
+        if status=="ready" and tail[-1][4]==row["close"]:
             m = indicators(tail)
             row["metrics"] = m
         for key in ("lab","swing"):

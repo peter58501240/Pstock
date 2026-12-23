@@ -31,6 +31,8 @@ class TestArchive(unittest.TestCase):
             self.assertEqual(before,start.read_bytes())
             original = read(start)[dates[69]]
             self.assertEqual(original["rows"]["0001"]["metrics"]["ma20"],10)
+            self.assertEqual(original["rows"]["0001"]["metrics"]["macd_hist"],0)
+            self.assertIsNone(original["rows"]["0001"]["metrics"]["rsi"])
             self.assertEqual(len(original["rows"]),1)
             save(70,True)
             self.assertNotIn(dates[70],read(root/"index.json"))
