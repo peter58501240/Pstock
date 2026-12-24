@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
   schedule:
     # Taiwan market closes at 13:30. Scheduled jobs may run late.
-    # 15:17 primary; 17:23 conditional backup (Taiwan UTC+8).
-    - cron: "17 7 * * 1-5"
-    - cron: "23 9 * * 1-5"
+    # Lightweight checks only. Persisted timestamps enforce >=60 min between attempts.
+    - cron: "17,47 7-15 * * 1-5"
+    - cron: "17 16-19 * * 1-5"
 
 permissions:
   contents: read
@@ -28,21 +28,24 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       refresh: ${{ steps.gate.outputs.refresh }}
+      target: ${{ steps.gate.outputs.target }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check durable history before skipping backup
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@v4
+        with:
+          ref: archive-history
+          path: data/archive
+          persist-credentials: false
       - name: Decide whether a refresh is needed
         id: gate
         env:
           EVENT_NAME: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT_NAME" = "schedule" ]; then
-            python scripts/refresh_gate.py check
-          else
-            echo "refresh=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: python scripts/archive_retry.py plan
 
   verify:
     needs: plan
@@ -70,6 +73,7 @@ jobs:
           node --check /tmp/opportunities.js
           node --check selection-history.js
           python -m unittest discover -s scripts -p test_selection_archive.py
+          python -m unittest discover -s scripts -p test_archive_guard.py
       - name: Smoke-test live market screener (PR only)
         if: github.event_name == 'pull_request'
         env:
@@ -136,6 +140,13 @@ jobs:
           SCREENER_REFRESH_LIMIT: "800"
         run: python scripts/run_screener.py
 
+      - name: Retain original output independently of Pages and archive writes
+        if: always() && hashFiles('data/screener.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: original-report-${{ github.run_attempt }}
+          path: data/screener.json
+          retention-days: 30
       - name: Save updated screener history
         if: success()
         uses: actions/cache/save@v4
@@ -150,8 +161,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: selection-snapshots
-          path: data/archive/*.json
-          retention-days: 1
+          overwrite: true
+          path: |
+            data/archive/*.json
+            data/archive/originals/*.json.gz
+            !data/archive/retry.json
+          retention-days: 7
+      - name: Keep raw recovery copies out of the public Pages bundle
+        run: |
+          if [ -d data/archive/originals ]; then
+            mv data/archive/originals "$RUNNER_TEMP/selection-originals"
+          fi
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
@@ -211,7 +231,43 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -- '*.json'
+          if [ -d originals ]; then git add -- originals; fi
           if ! git diff --cached --quiet; then
             git commit -m "Save published selection history for run $GITHUB_RUN_ID"
-            git push origin HEAD:archive-history
+            for attempt in 1 2 3; do
+              git push origin HEAD:archive-history && exit 0
+              sleep $((attempt * 5))
+            done
+            exit 1
           fi
+
+  outcome:
+    needs: [plan, verify, build, deploy, persist]
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.outputs.target != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: archive-history
+          path: data/archive
+      - name: Verify deployed and persisted history
+        env:
+          TARGET_DAY: ${{ needs.plan.outputs.target }}
+          PERSIST: ${{ needs.persist.result }}
+        run: python3 scripts/archive_retry.py finish
+      - name: Persist retry status
+        working-directory: data/archive
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add retry.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Record daily verification for run $GITHUB_RUN_ID"
+            git push origin HEAD:archive-history || (sleep 5 && git push origin HEAD:archive-history)
+          fi
+          python3 -c 'import json,sys;sys.exit(int(json.load(open("retry.json"))["status"]=="failed"))'

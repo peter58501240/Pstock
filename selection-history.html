@@ -22,6 +22,8 @@ summary{padding:9px 0;color:#93cafa}details{border-top:1px solid #294057}
 <body><main>
 <header><a href="index.html">Pstock ／ 投資儀表板</a><a href="screener.html">今日智慧選股 →</a></header>
 <h1>歷史選股</h1>
+<div id="retryStatus" class="warn" hidden></div>
+<script defer src="archive-status.js"></script>
 <p class="dim">依行情日回看當時的推薦。切換日期不會重算或改寫選股。</p>
 <div class="line"><button id="prev" disabled>‹ 前一筆</button><input id="day" type="date" aria-label="行情日" disabled><button id="next" disabled>後一筆 ›</button><select id="saved" aria-label="已存日期"></select></div>
 <div id="stats" role="status">讀取存檔中…</div>

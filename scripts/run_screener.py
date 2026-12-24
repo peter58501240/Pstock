@@ -1630,8 +1630,8 @@ def run():
     # Optional post-run export only. Never feed archived information into scoring.
     if os.getenv("PSTOCK_ARCHIVE") and report.get("daily_watch"):
         try:
-            from selection_archive import capture
-            capture(Path(os.environ["PSTOCK_ARCHIVE"]), report, daily_calendar, history)
+            from archive_guard import protect
+            protect(Path(os.environ["PSTOCK_ARCHIVE"]), report, daily_calendar, history)
         except Exception as exc:
             print(f"::warning::Selection archive unavailable: {exc}", flush=True)
     return report

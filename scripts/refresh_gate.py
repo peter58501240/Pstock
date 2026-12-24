@@ -99,7 +99,8 @@ def check_live(sha, now):
                                     "User-Agent": "Pstock-refresh-gate/1"})
         with urlopen(req, timeout=20) as response:
             manifest = json.load(response)
-        if may_skip(manifest, sha, expected):
+        from archive_guard import published_ok
+        if may_skip(manifest, sha, expected) and published_ok(manifest, Path("data/archive")):
             print(f"已發布 {expected} 完整行情及同版本網站；略過重複排程。")
             return False
         print(f"需要更新：目標 {expected}，已發布日期 {manifest.get('market_date') if isinstance(manifest, dict) else None}，"
@@ -114,6 +115,16 @@ def write_manifest(sha):
         def read(name):
             return json.loads(Path("data", name).read_text(encoding="utf-8"))
         manifest = manifest_for(read("prices.json"), read("history.json"), read("screener.json"), sha)
+        from archive_guard import audit
+        manifest["archive"] = audit(Path("data/archive"), manifest["market_date"])
+        scan = read("screener.json")
+        manifest["sources_ok"] = bool(scan.get("market_scope_complete")
+                and not scan.get("errors") and scan.get("calendar_sources")
+                and scan.get("history_ready",0)>0 and not scan.get("history_refresh",{}).get("failed")
+                and not any("庫存" in r or "個股圖表" in r for r in manifest["reasons"]))
+        if not manifest["archive"]["ok"]:
+            manifest["complete"] = False
+            manifest["reasons"].append("歷史選股未完整存檔")
     except Exception as exc:
         manifest = {"schema": 1, "commit": sha, "market_date": None,
                     "complete": False, "reasons": [f"無法驗證輸出：{type(exc).__name__}"]}
