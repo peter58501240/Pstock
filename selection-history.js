@@ -107,7 +107,12 @@ async function init(){
    $("next").onclick=()=>show(dates.find(d=>d>$("day").value));
    $("query").oninput=render;
    $("tabs").onclick=e=>{if(e.target.dataset.key){mode=e.target.dataset.key;render()}};
-   await show(dates.at(-1));
+   const params=new URLSearchParams(location.search);
+   if(dates.includes(params.get("day")) && /^\d{4,6}$/.test(params.get("code"))){
+     mode="all";
+     $("query").value=params.get("code");
+   }
+   await show(dates.includes(params.get("day"))?params.get("day"):dates.at(-1));
  }catch{$("stats").textContent="目前無法取得存檔索引。"}
 }
 init();

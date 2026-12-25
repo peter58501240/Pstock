@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-Hant"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>策略驗證 · Pstock</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#09131f;--card:#102236;--dim:#a6bcd2;--accent:#70e4cc;--edge:#263e55}
+body{margin:0;color:#eaf2ff;background:var(--bg);font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1180px;margin:auto;padding:18px 18px 65px}a{color:var(--accent);text-decoration:none}
+header,.row,nav,.controls,.switch{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.spread{justify-content:space-between}header{padding:0 0 16px;border-bottom:1px solid var(--edge)}
+header a:first-child{margin-right:auto}h1{font-size:30px;margin:18px 0 3px}h2{font-size:19px;margin:0}
+p{margin:5px 0}.dim,small,label,footer{color:var(--dim);font-size:13px}footer{margin-top:24px}
+.warn{color:#ffce80}.up{color:#ff969d}.down{color:#6ddfbe}
+button,input,select{min-width:0;max-width:100%;font:inherit;color:#eff6ff;border:1px solid #36526b;background:#11253a;padding:8px 12px;border-radius:9px}
+button,select,summary{cursor:pointer}button:hover,button:focus-visible,select:hover{border-color:var(--accent)}
+button[aria-pressed=true]{background:#72e6ce;color:#092329;border-color:transparent;font-weight:700}
+button:disabled{opacity:.48;cursor:default}
+.controls{margin-top:15px;align-items:end}.controls label{display:grid;gap:4px}.controls input,.controls select{min-height:42px;font-size:14px}
+.switch{gap:4px;margin:8px 0}.switch button{padding:5px 13px;font-size:14px}
+#status{margin:12px 0}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.metrics div,.panel,details{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:15px}
+.metrics div{background:linear-gradient(115deg,#142d44,#0e2034)}
+.metrics b{display:block;font-size:25px;letter-spacing:.2px}.metrics small{display:block}
+nav{margin:22px 0 10px;gap:6px}nav button{padding:8px 15px}
+.panel,details{margin-top:12px}details{color:var(--dim);font-size:14px}summary{color:#a3d3ff;font-weight:600}
+.scroll{overflow:auto;margin:12px -4px 0}table{border-collapse:separate;border-spacing:0;width:100%;text-align:right;white-space:nowrap}
+th,td{padding:12px 10px;border-bottom:1px solid var(--edge);font-size:14px}
+thead th{font-weight:500;color:#aac3db;font-size:13px;background:#0c1b2c}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:var(--card);z-index:1}
+tbody th button{border:0;color:#93eada;background:none;padding:0;text-align:left}
+tbody tr.active>*,tbody tr:hover>*{background:#17344a}
+tbody td small{display:block;font-size:12px}
+.meter{min-width:68px;display:block;width:100%;height:4px;background:#29435a;border-radius:3px;overflow:hidden;margin-top:5px}
+.meter i{display:block;background:#65cec7;height:100%}
+#detailRows{max-height:440px}#detailRows thead{position:sticky;top:0;z-index:2}
+#detailRows td:first-child{position:static}#detailRows a{text-decoration:underline;text-underline-offset:3px}
+#notice{margin-top:12px}#retryStatus{margin-top:8px}
+@media(max-width:720px){
+ main{padding:12px 10px 50px}.metrics{grid-template-columns:1fr 1fr;gap:7px}.metrics div,.panel{padding:11px}
+ .metrics b{font-size:22px}nav{display:grid;grid-template-columns:repeat(3,1fr)}
+ nav button,.switch button{font-size:14px;padding:7px 9px}
+ th,td{padding:10px 7px}header{font-size:13px;gap:7px}
+ .controls{display:grid;grid-template-columns:1fr 1fr;gap:8px}.controls input,.controls select{width:100%;padding:6px}
+ h1{font-size:26px}.scroll{margin-right:-11px}tbody th button{white-space:normal;max-width:118px}
+}
+</style>
+<script defer src="archive-status.js"></script>
+<script defer src="validation-core.js"></script>
+<script defer src="strategy-validation.js"></script>
+</head><body><main>
+<header><a href="index.html">Pstock ／ 投資儀表板</a><a href="screener.html">智慧選股</a><a href="selection-history.html">歷史選股 →</a></header>
+<h1>策略驗證</h1>
+<p class="dim">從當天存下的名單，檢查分數、訊號與後續走勢。這是選股表現，不是交易損益。</p>
+<div id="retryStatus" class="warn" hidden></div>
+<form class="controls" id="filters">
+<label>推薦起日<input type="date" id="from" required></label>
+<label>推薦迄日<input type="date" id="to" required></label>
+<label>同股計算<select id="unit"><option value="all">每次推薦</option><option value="unique">組內只計首次</option></select></label>
+<button id="apply" type="submit" disabled>套用日期</button>
+</form>
+<div id="status" role="status">正在讀取歷史選股…</div>
+<div id="notice" class="warn"></div>
+<div id="content" hidden>
+<div class="metrics" id="metrics"></div>
+<nav id="tabs" aria-label="比較項目"></nav>
+<section class="panel">
+<div class="row spread"><h2 id="title"></h2><div id="periods" class="switch" aria-label="後續交易日"></div></div>
+<p class="dim" id="intro"></p>
+<div class="scroll" id="table"></div>
+<p class="dim" id="note"></p>
+</section>
+<section class="panel">
+<div class="row spread"><h2 id="which">逐筆明細</h2><input type="search" id="query" placeholder="搜尋代號或名稱" aria-label="明細搜尋"></div>
+<p class="dim" id="hint"></p>
+<div id="detailRows" class="scroll"></div>
+</section>
+<details><summary>計算方式與限制</summary>
+<p>日期篩選推薦當天，後續行情可超出所選迄日。以原推薦收盤至第 N 個交易日收盤計算，價格未還原、未含股息與交易成本。上漲率只計期末高於起點的筆數，持平仍列分母。除權息、分割與減資可能扭曲結果。</p>
+<p>只計完整交易日路徑。未到期和缺資料分列，不補零。平均最大跌幅及最差跌幅是從推薦收盤到期間最低點的相對跌幅，不是高點回撤。0050 是市場參考 ETF，依相同推薦日和終點的官方收盤價配對，超額只比較有資料的同一批樣本。</p>
+<p>分組可重疊，不可相加。同日同股同組只算一次；首次模式按所選區間內各組的首次推薦計算，先選首次再查結果。多日推薦、重疊期間及相同市場環境不代表獨立交易。樣本少時不宜判斷策略優劣。</p>
+<p>同股多計畫採原刊登順序的第一個已確認計畫，使用當時已含滑價考量的開盤區間。訊號、觸價、符合開盤區間都不表示成交；日線無法判斷同日先後。風控比較只是事後分組，不是預先可知的報酬。</p>
+</details>
+<footer>跟隨每日選股存檔更新。頁面只讀取已發布資料，不改寫名單或重算排名。</footer>
+</div></main></body></html>
