@@ -6,7 +6,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.request import Request, urlopen
 from run_screener import fetch_twse_recent, fetch_tpex_recent, latest_closed_weekday
-from portfolio_quotes import BASIS, build_daily, merge_cache
+from portfolio_quotes import BASIS, build_daily, merge_cache, matches_code, cache_rows, positive
+from collections import Counter
 
 SYMBOLS = {
     # Current holdings
@@ -47,11 +48,7 @@ def clean_price(s):
     s = str(s).replace(",", "").strip()
     if not s or s in {"--", "---", "----", "N/A"}:
         return None
-    s = s.replace("+", "")
-    try:
-        return float(s)
-    except ValueError:
-        return None
+    return positive(s)
 
 class TableParser(HTMLParser):
     def __init__(self):
@@ -87,10 +84,15 @@ def fetch_twse():
     text = get_text(url)
     items = json.loads(text)
     out = {}
+    seen = set()
     for item in items:
         code = str(item.get("Code", "")).strip()
         if code not in SYMBOLS:
             continue
+        if code in seen:
+            out.pop(code, None)
+            continue
+        seen.add(code)
         price = clean_price(item.get("ClosingPrice"))
         if price is None:
             continue
@@ -107,15 +109,15 @@ def fetch_twse():
         recent = fetch_twse_recent(include_etf=True)
         for code in SYMBOLS:
             item = recent.get(code)
-            if item and (code not in out or item["date"] > (out[code].get("market_date") or "")):
+            if matches_code(code, item) and (code not in out or item["date"] > (out[code].get("market_date") or "")):
                 out[code] = {
                     "close": item["close"],
                     "name": item["name"],
                     "source": "TWSE MI_INDEX",
                     "market_date": item["date"],
                 }
-    except Exception as exc:
-        print(f"WARNING: TWSE MI_INDEX fallback: {exc}")
+    except Exception:
+        print("WARNING: TWSE MI_INDEX")
     return out
 
 def fetch_tpex():
@@ -131,12 +133,17 @@ def fetch_tpex():
     parser = TableParser()
     parser.feed(html)
     out = {}
+    seen = set()
     for row in parser.rows:
         if len(row) < 3:
             continue
         code = row[0].strip()
         if code not in SYMBOLS:
             continue
+        if code in seen:
+            out.pop(code, None)
+            continue
+        seen.add(code)
         price = clean_price(row[2])
         if price is None:
             continue
@@ -154,8 +161,8 @@ def load_portfolio_cache(path):
     for candidate in (seed, path):
         try:
             merge_cache(cache, json.loads(candidate.read_text(encoding="utf-8")), SYMBOLS)
-        except (OSError, ValueError) as exc:
-            print(f"Portfolio cache {candidate}: {exc}")
+        except (OSError, ValueError):
+            print("WARNING: local portfolio cache")
     # Actions cache can be evicted. Recover the previous published, date-keyed cache
     # (or its last official pair) without using adjusted history or generic quotes.
     if not path.exists():
@@ -164,48 +171,48 @@ def load_portfolio_cache(path):
             try:
                 payload = json.loads(get_text(base + name, timeout=8))
                 merge_cache(cache, payload.get("portfolio_daily", payload), SYMBOLS)
-            except Exception as exc:
-                print(f"Portfolio published cache {name}: {exc}")
+            except Exception:
+                print("WARNING: published portfolio cache")
     return cache
 
 
-def main():
+def collect_prices(expected, cache):
     merged = {}
     errors = []
+    warnings = []
 
     try:
         merged.update(fetch_twse())
-    except Exception as e:
-        errors.append(f"TWSE: {type(e).__name__}: {e}")
+    except Exception:
+        warnings.append("TWSE")
 
     try:
         otc = fetch_tpex()
-    except Exception as e:
+    except Exception:
         otc = {}
-        print(f"WARNING: TPEx original source: {e}")
-    expected = latest_closed_weekday(datetime.now(TZ))
+        warnings.append("TPEx")
     if not otc or any(x.get("market_date") != expected for x in otc.values()):
         try:
             recent = fetch_tpex_recent(include_etf=True)
             for code in SYMBOLS:
                 item = recent.get(code)
-                if item and (code not in otc or item["date"] > (otc[code].get("market_date") or "")):
+                if matches_code(code, item) and (code not in otc or item["date"] > (otc[code].get("market_date") or "")):
                     otc[code] = {"close": item["close"], "name": item["name"],
                                  "source": "TPEx official DailyClose", "market_date": item["date"]}
-        except Exception as e:
-            print(f"WARNING: TPEx official fallback: {e}")
-    if not otc:
-        errors.append("TPEx: 無有效官方行情")
+        except Exception:
+            warnings.append("TPEx official DailyClose")
+    overlap = merged.keys() & otc.keys()
+    if overlap:
+        errors.append(f"市場代碼重疊：{len(overlap)}")
+        for code in overlap:
+            del merged[code], otc[code]
     merged.update(otc)
 
     # Independent portfolio-only official pairs; keep chart and screener prices unchanged.
-    cache_path = Path("data/portfolio_close_cache.json")
-    cache = load_portfolio_cache(cache_path)
     daily = build_daily(merged, SYMBOLS, expected, lambda url: json.loads(get_text(url, timeout=12)), cache)
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cache_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"basis": BASIS, "days": cache}, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(cache_path)
+    verified = cache_rows(expected, SYMBOLS, daily["prices"])
+    if set(verified) != set(SYMBOLS):
+        errors.append(f"當日官方報價未驗證：{len(SYMBOLS - verified.keys())}")
     now = datetime.now(TZ)
     found_dates = sorted({
         v.get("market_date") for v in merged.values() if v.get("market_date")
@@ -214,7 +221,7 @@ def main():
     # Never represent a mixed-date payload as if every stock is up to date.
     stale_codes = sorted(
         code for code, item in merged.items()
-        if found_dates and item.get("market_date") != found_dates[-1]
+        if item.get("market_date") != expected
     )
     if stale_codes:
         errors.append(
@@ -231,17 +238,48 @@ def main():
         "portfolio_daily": daily,
         "missing": missing,
         "errors": errors,
+        "source_warnings": warnings,
     }
+    return payload
+
+
+def quote_summary(payload, symbols, day):
+    """Anonymous counts only. Previous closes never complete today's coverage."""
+    daily = payload.get("portfolio_daily") or {}
+    rows = payload.get("prices") or {}
+    current = cache_rows(day, symbols, rows)
+    stale = sum(isinstance(rows.get(c), dict) and rows[c].get("market_date") != day
+                for c in symbols)
+    prior = daily.get("previous_date")
+    previous = cache_rows(prior, symbols, daily.get("previous_prices"))
+    return dict(date=day, required=len(symbols), verified=len(current),
+                unverified=len(symbols - current.keys()), missing=len(symbols - rows.keys()),
+                wrong_date=stale, previous_date=prior,
+                previous_count=len(previous),
+                sources=dict(Counter(row["source"] for row in current.values())),
+                warnings=[s for s in payload.get("source_warnings", [])
+                          if s in ("TWSE","TPEx","TPEx official DailyClose")])
+
+
+def main():
+    cache_path = Path("data/portfolio_close_cache.json")
+    cache = load_portfolio_cache(cache_path)
+    expected = latest_closed_weekday(datetime.now(TZ))
+    payload = collect_prices(expected, cache)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"basis": BASIS, "days": cache}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(cache_path)
 
     out_path = Path("data/prices.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    print(json.dumps(quote_summary(payload, SYMBOLS, expected), ensure_ascii=False))
 
     # Do not fail deployment if one source is temporarily unavailable.
     # The website keeps a last-known fallback price for any missing symbol.
-    if not merged:
+    if not payload["prices"]:
         print("WARNING: no prices fetched; website will use fallback prices.")
 
 if __name__ == "__main__":

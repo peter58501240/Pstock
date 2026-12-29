@@ -1196,6 +1196,11 @@ def rank_candidates(items, market_returns=None, mode="ABC", legacy_returns=None,
     return sorted(result, key=lambda x: (-x["score"], x["code"]))
 
 
+def history_coverage_warning(ready, eligible):
+    return (f"完整交易日序列僅 {ready}／{eligible} 檔"
+            f"（{ready/max(1, eligible):.2%}），未通過者不參與排名")
+
+
 def run():
     now = datetime.now(TZ)
     report = {"schema": 1, "a_strategy": "entry_first_v3",
@@ -1264,13 +1269,13 @@ def run():
         # A cached factor without today's date cannot certify today's adjustment.
         price_basis = {}
         refresh_eligible = []
-        reused_same_day = set()
+        verified_dates = {}
         for stock in eligible:
             code = stock["code"]
             status, tail, _ = recent_continuous_history(history.get(code, []), daily_calendar, trade_day, min_bars=MIN_BARS)
             adjusted, _ = adjusted_signal_bars(tail, cached_basis.get(code)) if status == "ready" else (None, None)
             if adjusted is not None:
-                reused_same_day.add(code)
+                verified_dates[code] = tail[-1][0]
             else:
                 refresh_eligible.append(stock)
         refreshed, failures, attempted, next_cursor = refresh_prices(
@@ -1285,8 +1290,14 @@ def run():
             "limit": MAX_BOOTSTRAP,
             "cache_fallbacks": 0,
             "rotation_cursor": next_cursor,
-            "same_day_verified_cache": len(reused_same_day),
+            "same_day_verified_cache": len(verified_dates),
             "adjustment_refresh_eligible": len(refresh_eligible),
+            "coverage": {
+                "day": trade_day,
+                "eligible": sorted(stock["code"] for stock in eligible),
+                "downloaded": sorted(refreshed),
+                "verified_cache": verified_dates,
+            },
         }
         if attempted < len(refresh_eligible):
             report["warnings"].append(
@@ -1601,11 +1612,11 @@ def run():
             print("EOD swing error "+str(exc), flush=True)
 
         fresh = len(dates) == 2 and all(x == trade_day for x in dates.values())
-        coverage = report["history_ready"]/max(1, report["eligible"])
-        if coverage < 1:
+        if report["history_ready"] < report["eligible"]:
+            report["warnings"].append(history_coverage_warning(report["history_ready"], report["eligible"]))
+        if report["insufficient_history"]:
             report["warnings"].append(
-                f"完整交易日序列僅 {report['history_ready']}／{report['eligible']} 檔"
-                f"（{coverage:.0%}），未通過者不參與排名")
+                f"{len(report['insufficient_history'])} 檔連續歷史不足 {MIN_BARS} 個交易日，已排除；不等同下載失敗")
         if report["history_volume_missing"]:
             report["warnings"].append(
                 f"{len(report['history_volume_missing'])} 檔歷史成交量缺漏（非零量）；"

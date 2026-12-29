@@ -12,7 +12,8 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
-from update_prices import SYMBOLS as PRICE_SYMBOLS
+from update_prices import SYMBOLS as PRICE_SYMBOLS, quote_summary
+from portfolio_quotes import cache_rows
 from update_history import SYMBOLS as CHART_SYMBOLS
 
 TZ = timezone(timedelta(hours=8))
@@ -34,6 +35,46 @@ def target_session(now):
     while day.weekday() >= 5:
         day -= timedelta(days=1)
     return day.isoformat()
+
+
+def refresh_issue(scan):
+    """Only the screener's day-verified, adjustment-checked cache can replace a download."""
+    refresh = scan.get("history_refresh") or {}
+    eligible, attempted = scan.get("eligible"), refresh.get("attempted")
+    failed = refresh.get("failed")
+    if type(failed) is int and failed > 0:
+        return f"歷史下載失敗 {failed} 檔"
+    unknown = "歷史更新覆蓋不足或驗證資料不符"
+    if (type(eligible) is not int or eligible <= 0 or type(attempted) is not int
+            or type(failed) is not int or failed != 0):
+        return unknown
+    if "coverage" not in refresh:
+        # Older reports can prove a full download, never mixed coverage by count alone.
+        if (attempted == eligible and refresh.get("success", attempted) == attempted
+                and refresh.get("same_day_verified_cache", 0) == 0):
+            return None
+        return unknown
+    proof = refresh["coverage"]
+    day = scan.get("market_date")
+    if not isinstance(proof, dict) or not day or proof.get("day") != day:
+        return unknown
+    codes, downloaded, cache = (proof.get(k) for k in ("eligible", "downloaded", "verified_cache"))
+    if not isinstance(codes, list) or not isinstance(downloaded, list) or not isinstance(cache, dict):
+        return unknown
+    if not all(isinstance(c, str) and c and c == c.strip() for c in codes + downloaded + list(cache)):
+        return unknown
+    universe, fresh = set(codes), set(downloaded)
+    if (len(universe) != len(codes) or len(codes) != eligible
+            or len(fresh) != len(downloaded) or len(downloaded) != attempted
+            or refresh.get("success") != attempted
+            or refresh.get("same_day_verified_cache") != len(cache)
+            or refresh.get("adjustment_refresh_eligible") != eligible - len(cache)
+            or not fresh.isdisjoint(cache) or not set(cache) <= universe or not fresh <= universe
+            or any(d != day for d in cache.values())
+            or any(row.get("code") not in fresh for row in scan.get("insufficient_history") or [])):
+        return unknown
+    remaining = universe - fresh - set(cache)
+    return f"尚有 {len(remaining)} 檔歷史待補抓" if remaining else None
 
 
 def assess(prices, charts, screener):
@@ -62,13 +103,13 @@ def assess(prices, charts, screener):
            or not isinstance(x.get("required"), int) or x["available"] >= x["required"]
            for x in short):
         reasons.append("短歷史分類異常")
-    refresh = screener.get("history_refresh") or {}
-    if refresh.get("attempted") != eligible or refresh.get("failed") != 0:
-        reasons.append("尚有股票待補抓或歷史下載失敗")
+    issue = refresh_issue(screener)
+    if issue:
+        reasons.append(issue)
     quotes = prices.get("prices") or {}
     if (prices.get("market_date") != day or prices.get("errors") or prices.get("missing")
-            or prices.get("stale_codes") or not set(PRICE_SYMBOLS).issubset(quotes)
-            or any(quotes[c].get("market_date") != day for c in PRICE_SYMBOLS if c in quotes)):
+            or prices.get("stale_codes") or set(quotes) != set(PRICE_SYMBOLS)
+            or set(cache_rows(day, PRICE_SYMBOLS, quotes)) != set(PRICE_SYMBOLS)):
         reasons.append("庫存／已實現股價不完整或過期")
     tickers = charts.get("tickers") or {}
     if (charts.get("errors") or not set(CHART_SYMBOLS).issubset(tickers)
@@ -81,6 +122,7 @@ def manifest_for(prices, charts, screener, sha):
     day, reasons = assess(prices, charts, screener)
     return {"schema": 1, "commit": sha, "market_date": day,
             "complete": not reasons, "reasons": reasons,
+            "quote_summary": quote_summary(prices, PRICE_SYMBOLS, day),
             "generated_at": datetime.now(TZ).isoformat(timespec="seconds")}
 
 
@@ -120,7 +162,7 @@ def write_manifest(sha):
         scan = read("screener.json")
         manifest["sources_ok"] = bool(scan.get("market_scope_complete")
                 and not scan.get("errors") and scan.get("calendar_sources")
-                and scan.get("history_ready",0)>0 and not scan.get("history_refresh",{}).get("failed")
+                and scan.get("history_ready",0)>0 and refresh_issue(scan) is None
                 and not any("庫存" in r or "個股圖表" in r for r in manifest["reasons"]))
         if not manifest["archive"]["ok"]:
             manifest["complete"] = False
@@ -135,7 +177,7 @@ def write_manifest(sha):
 
 def self_test():
     day = "2026-11-27"
-    prices = {"market_date": day, "prices": {c: {"market_date": day} for c in PRICE_SYMBOLS},
+    prices = {"market_date": day, "prices": {c: {"market_date": day, "source":"TWSE", "close":100} for c in PRICE_SYMBOLS},
               "missing": [], "errors": [], "stale_codes": []}
     charts = {"tickers": {c: {"last_date": day} for c in CHART_SYMBOLS}, "errors": []}
     scan = {"market_date": day, "market_dates": {"上市": day, "上櫃": day},

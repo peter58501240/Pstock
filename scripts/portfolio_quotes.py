@@ -117,14 +117,19 @@ OFFICIAL_SOURCES = {"TWSE", "TPEx", "TPEx official DailyClose", "TWSE MI_INDEX J
 BASIS = "official_unadjusted_close"
 
 
+def matches_code(code, item):
+    return isinstance(item, dict) and all(item.get(k, code) == code for k in ("symbol", "code"))
+
+
 def cache_rows(day, symbols, rows):
     """Only exact symbol/date, positive, official unadjusted closes are reusable."""
     if not day or iso_day(day) != day or not isinstance(rows, dict):
         return {}
     return {code: {**item, "close": positive(item["close"])}
             for code, item in rows.items()
-            if code in symbols and isinstance(item, dict) and item.get("market_date") == day
-            and item.get("source") in OFFICIAL_SOURCES and positive(item.get("close")) is not None}
+            if code in symbols and matches_code(code, item) and item.get("market_date") == day
+            and isinstance(item.get("source"), str) and item["source"] in OFFICIAL_SOURCES
+            and positive(item.get("close")) is not None}
 
 
 def merge_cache(cache, payload, symbols):
@@ -147,7 +152,8 @@ def collect_day(day, symbols, get, initial=None, cache=None):
     """Fill symbol+date gaps with official JSON, never stale prices or volume."""
     # Only accept old source rows with response-confirmed dates. The legacy
     # MI_INDEX helper labels rows with its request date, so re-query it here.
-    out = {code: item for code, item in (initial or {}).items() if code in symbols and item.get("market_date") == day and positive(item.get("close")) is not None and item.get("source") in {"TWSE", "TPEx", "TPEx official DailyClose"}}
+    out = {code: item for code, item in cache_rows(day, symbols, initial).items()
+           if item["source"] in {"TWSE", "TPEx", "TPEx official DailyClose"}}
     for code, item in cache_rows(day, symbols, (cache or {}).get(day)).items():
         out.setdefault(code, item)
     errors = []
