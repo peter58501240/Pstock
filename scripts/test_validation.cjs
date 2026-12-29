@@ -2,7 +2,9 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const V=require("../validation-core.js");
-const days=Array.from({length:21},(_,i)=>"2026-12-"+String(i+1).padStart(2,"0"));
+// Actual sessions, including the Christmas closure and intervening weekends.
+const days=[1,2,3,4,7,8,9,10,11,14,15,16,17,18,21,22,23,24,28,29,30]
+  .map(d=>"2026-12-"+String(d).padStart(2,"0"));
 function fixture(extra={},prices={},latest=days[20]){
   const row={code:"1234",name:"測試",close:100,score:90,stage:"confirmed",
     plans:[{stage:"confirmed",opening:[98,105],stop:92}],...extra};
@@ -12,6 +14,58 @@ function fixture(extra={},prices={},latest=days[20]){
   return V.collect(snap,{dates:days.slice(1),bars:{"1234":bars},...prices},latest,days)[0];
 }
 const stats=(r,n=1)=>V.stats([r],n,new Map());
+function single(day,end,close=110,known=[day,end],cache=null){
+  const snap={day,rows:{A:{close:100,plans:[{stage:"confirmed",opening:[98,105]}]}},
+    lists:{signals:["A"],candidates:["A"],nearby:[],swing:[],lab:[]}};
+  return V.collect(snap,{dates:[end],bars:{A:[[100,115,85,close]]}},end,known,V.benchmark(cache))[0];
+}
+test("a missing recommendation AND a missing quote cannot move D+2 into D+1",()=>{
+  const [a,b,c]=days.slice(15,18);
+  const cache={basis:"official_unadjusted_close",days:{[b]:{"0050":{market_date:b,close:108,source:"TWSE MI_INDEX JSON"}}}};
+  for(const evidence of [null,cache]){
+    const x=single(a,c,110,[a,c],evidence);
+    assert.equal(x.opening,"開盤缺資料");
+    assert.equal(stats(x).missing,1);
+    assert.equal(stats(x).avg,null);
+  }
+  assert.equal(stats(single(a,b)).count,1);
+  assert.equal(stats(single(c,days[18])).count,1);
+  assert.equal(stats(single("2026-10-22","2026-10-27")).count,1);
+  assert.equal(stats(single(c,"2026-12-25")).count,0);
+  assert.equal(stats(single("2027-12-31","2028-01-03")).count,0);
+});
+test("only a matching official close can flag a calendar conflict; no missing ETF is filled",()=>{
+  const holiday="2026-12-25",a="2026-12-24",b="2026-12-28";
+  const row={market_date:holiday,source:"TWSE",close:100};
+  const cache={basis:"official_unadjusted_close",days:{[holiday]:{"0050":row}}};
+  // Synthetic disagreement with the schedule: never silently choose one source.
+  assert.equal(stats(single(a,b,110,[a,b],cache)).missing,1);
+  row.market_date=a;
+  assert.equal(stats(single(a,b,110,[a,b],cache)).count,1);
+  assert.equal(V.benchmark(cache).size,0);
+});
+test("paired stock, ETF and excess share one sample without dropping the full-cohort mean",()=>{
+  const [a,b,c]=days.slice(15,18);
+  const rows=[single(a,b),single(b,c,90)];
+  const result=V.stats(rows,1,new Map([[a,100],[b,102]]));
+  assert.equal(result.count,2);
+  assert.equal(result.paired,1);
+  assert.ok(Math.abs(result.avg)<1e-8);
+  assert.ok(Math.abs(result.pairedAvg-10)<1e-8);
+  assert.ok(Math.abs(result.pairedAvg-result.ref-result.excess)<1e-8);
+  assert.equal(V.stats(rows,1,new Map()).pairedAvg,null);
+});
+test("a later calendar gap cannot erase the opening or an already completed horizon",()=>{
+  const broken=fixture({},{dates:[...days.slice(1,6),...days.slice(7)]});
+  assert.equal(broken.opening,"開盤在區間內");
+  assert.equal(stats(broken,1).avg,stats(fixture(),1).avg);
+  assert.equal(stats(broken,5).count,1);
+  assert.equal(stats(broken,10).missing,1);
+  assert.equal(stats(broken,20).missing,1);
+  const future=fixture({},{dates:days.slice(1)},days[5]);
+  assert.equal(stats(future,5).count,1);
+  assert.equal(stats(future,10).count,0);
+});
 test("pending, stale, duplicate, missing and invalid candles are never zero returns",()=>{
   const empty=fixture({},{dates:[],bars:{}},days[0]);
   assert.equal(stats(empty).pending,1);

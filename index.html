@@ -409,6 +409,7 @@ button.badge.live:disabled{cursor:wait;opacity:.75}
   <div class="trade-dialog-body" id="tradeDetailBody"></div>
 </dialog>
 </div>
+<script src="trade-calendar.js"></script>
 <script>
 // 2026-12-03：私人提款 10,000 元，現金減少、累積私用增加，不影響投資損益。
 // 2026-12-11：00935 買進150股 @41.8，成交6,270元；手續費暫估8元，待券商交割明細確認。
@@ -1122,7 +1123,7 @@ function bindTradeDetail(){
 
 const $=id=>document.getElementById(id), nf=new Intl.NumberFormat("zh-TW",{maximumFractionDigits:0});
 const sign=n=>(n>0?"+":"")+nf.format(Math.round(n)), pct=n=>(n>0?"+":"")+Number(n).toFixed(2)+"%", cls=n=>n>=0?"red":"green";
-document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>{
+document.querySelectorAll(".tab[data-tab]").forEach(b=>b.onclick=()=>{
   document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));
   document.querySelectorAll(".section").forEach(x=>x.classList.remove("active"));
   b.classList.add("active");
@@ -1175,13 +1176,15 @@ function acceptClosing(next,restore=false){
   let received=false;
   const codes=new Set([...holdings,...realized].map(h=>h.code));
   const owned=new Set(holdings.map(h=>h.code));
+  const expected=portfolioDailyCalendar(today).state==="closed"||taipeiMinutes()<540
+    ?portfolioDailyPreviousScheduled(today):today;
   const merge=(rows,old={},day=null)=>{
     const out={...old};
     for(const code of codes){
       const row=rows?.[code],date=day??row?.market_date;
       if(!valid(row,date)||date<(out[code]?.market_date||""))continue;
       out[code]={close:row.close,source:row.source,market_date:date};
-      if(owned.has(code))received=true;
+      if(owned.has(code)&&date===expected)received=true;
     }
     return out;
   };
@@ -1193,6 +1196,12 @@ function acceptClosing(next,restore=false){
     const previous=portfolioDailyPreviousScheduled(d.trade_date);
     const prior=previous&&d.previous_date===previous
       ?merge(d.previous_prices,same?.previous_prices,previous):same?.previous_prices||{};
+    // A newly supplied prior close can complete today's cached pair, but
+    // yesterday's price alone is not a successful refresh of today's quote.
+    if(d.trade_date===expected&&[...owned].some(code=>current[code]&&prior[code]&&
+        prior[code].close!==same?.previous_prices?.[code]?.close)){
+      received=true;
+    }
     if(Object.keys(current).length)pair={basis:d.basis,trade_date:d.trade_date,prices:current,
       previous_date:previous,previous_prices:prior,errors:Array.isArray(d.errors)?d.errors:[]};
   }
@@ -1210,6 +1219,7 @@ function acceptLive(next,restore=false){
     const q=next[code],old=livePrices[code];
     if(!q?.dailyCodeOK||q.dailyDuplicate||!Number.isFinite(q.close)||q.close<=0)continue;
     const time=portfolioDailyQuoteTime(q,day);
+    if(old&&time&&old.quoteAt===q.quoteAt&&old.close===q.close&&old.prev>0&&!(q.prev>0))continue;
     if(time&&(!old?.quoteAt||q.quoteAt>=old.quoteAt)){
       livePrices[code]={...q,retained:restore};
       if(owned.has(code))received=true;
@@ -1384,7 +1394,7 @@ function portfolioInSession(){
 function portfolioValidClose(item,day){
   return !!day&&item?.market_date===day&&typeof item.close==="number"&&Number.isFinite(item.close)&&item.close>0;
 }
-function portfolioQuote(h,preferLive=false){
+function portfolioQuote(h,preferLive=false,target=null){
   const lp=liveOk?livePrices[h.code]:null, p=pricePayload.prices?.[h.code], d=pricePayload.portfolio_daily;
   const parts=taipeiNowParts(),day=parts.year+"-"+parts.month+"-"+parts.day;
   const calendar=portfolioDailyCalendar(day),mins=Number(parts.hour)*60+Number(parts.minute);
@@ -1395,20 +1405,18 @@ function portfolioQuote(h,preferLive=false){
     const source=lp.retained?"上次報價":mins<810?"即時":"即時暫估";
     return {close:lp.close,prev:lp.prev,source:source+" "+day+" "+time,live:true,retained:lp.retained};
   }
-  if(officialOK&&(!p?.market_date||official.market_date>=p.market_date)){
-    return {close:official.close,source:"官方收盤 "+official.market_date,date:official.market_date};
+  if(officialOK&&(!target||official.market_date===target)&&(!p?.market_date||official.market_date>=p.market_date)){
+    return {close:official.close,source:(preferLive?"單日收盤待配對 ":"官方收盤 ")+official.market_date,date:official.market_date};
   }
-  if(portfolioValidClose(p,p?.market_date))return {close:p.close,source:"收盤備援 "+p.market_date,date:p.market_date};
-  if(h.fallback==null)return {close:null,source:"無行情"};
-  return {close:h.fallback,source:"備援（日期未核）"};
+  if(portfolioValidClose(p,target||p?.market_date))return {close:p.close,source:"收盤備援 "+p.market_date,date:p.market_date};
+  return {close:null,source:(target||"日期待核")+" 缺價"};
 }
 function buildPortfolioSnapshot(){
   const daily=portfolioDailyChange(holdings,null,portfolioDay());
   // Never value a holding at an official close and compute its change at a different tick.
-  const preferLive=daily.live&&Number.isFinite(daily.amount);
   const quotes=new Map();
   for(const h of [...holdings,...realized]){
-    if(!quotes.has(h.code))quotes.set(h.code,portfolioQuote(h,preferLive));
+    if(!quotes.has(h.code))quotes.set(h.code,portfolioQuote(h,daily.live,daily.trade));
   }
   return {daily,quotes};
 }
@@ -1421,40 +1429,6 @@ function portfolioDailyQuoteTime(q,day,now=Date.now()){
   const date=parts.year+"-"+parts.month+"-"+parts.day;
   if(date!==day||Number(parts.hour)<9)return null;
   return parts.hour+":"+parts.minute+":"+parts.second;
-}
-// Daily-card only: scheduled exchange closures, transcribed from the official
-// TWSE annual opening/closure tables (checked 2026-12-17).
-// https://www.twse.com.tw/holidaySchedule/holidaySchedule?queryYear=115&response=html
-// https://www.twse.com.tw/holidaySchedule/holidaySchedule?queryYear=116&response=html
-// No missing quote or missing daily payload is evidence of a closure.
-const portfolioDailyClosures={
-  "2026":new Set(["01-01","02-12","02-13","02-15","02-16","02-17","02-18","02-19","02-20","02-27","02-28","04-03","04-04","04-05","04-06","05-01","06-19","09-25","09-28","10-09","10-10","10-25","10-26","12-25"]),
-  "2027":new Set(["01-01","02-02","02-03","02-04","02-05","02-06","02-07","02-08","02-09","02-10","02-28","03-01","04-04","04-05","04-06","04-30","05-01","06-09","09-15","09-28","10-10","10-11","10-25","12-24","12-25","12-31"])
-};
-// Existing verified exceptional closure from scripts/history_integrity.py.
-// https://www.cna.com.tw/news/afe/202610220388.aspx
-const portfolioDailyExceptionalClosures=new Set(["2026-10-23"]);
-function portfolioDailyCalendar(day){
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(day||""))return {state:"unknown"};
-  const date=new Date(day+"T00:00:00Z");
-  if(!Number.isFinite(+date)||date.toISOString().slice(0,10)!==day)return {state:"unknown"};
-  const table=portfolioDailyClosures[day.slice(0,4)];
-  if(!table)return {state:"unknown"};
-  if(portfolioDailyExceptionalClosures.has(day))return {state:"closed",source:"既有已核實臨時休市紀錄"};
-  if(table.has(day.slice(5)))return {state:"closed",source:"證交所年度開休市表"};
-  if([0,6].includes(date.getUTCDay()))return {state:"closed",source:"例行週末休市"};
-  return {state:"scheduled",source:"證交所年度開休市表"};
-}
-function portfolioDailyPreviousScheduled(day){
-  const t=new Date(day+"T00:00:00Z");
-  for(let n=0;n<370;n++){
-    t.setUTCDate(t.getUTCDate()-1);
-    if(!Number.isFinite(+t))return null;
-    const date=t.toISOString().slice(0,10),state=portfolioDailyCalendar(date).state;
-    if(state==="unknown")return null;
-    if(state==="scheduled")return date;
-  }
-  return null;
 }
 function portfolioDailyCalculate(rows,day,live){
   let base=0,current=0,covered=0;
@@ -1590,7 +1564,7 @@ function renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,t
     }
     color(el,n);
   };
-  $("marketValue").textContent=money(marketValue);
+  $("marketValue").textContent=Number.isFinite(marketValue)?money(marketValue):"—";
   $("cashValue").textContent=money(CASH);
   $("stockCost").textContent=money(totalCost);
   $("portfolioCapital").textContent=money(CAPITAL);
@@ -1610,8 +1584,10 @@ function renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,t
   hint.title=display.details;
   const liveNote=portfolioLiveMarketNote(rows);
   const closeDay=pricePayload.portfolio_daily?.trade_date;
-  const allOfficial=closeDay&&rows.every(r=>r.quoteDate===closeDay);
-  $("sourceNote").textContent=liveNote|| (allOfficial?"官方收盤 "+closeDay.slice(5):"市值含備援／不同日期價格");
+  const allOfficial=!daily.live&&Number.isFinite(daily.amount)&&closeDay&&rows.every(r=>r.quoteDate===closeDay);
+  const missing=rows.filter(r=>!Number.isFinite(r.close)).map(r=>r.code);
+  $("sourceNote").textContent=missing.length?"市值缺價："+missing.join("、"):
+    liveNote|| (allOfficial?"官方收盤 "+closeDay.slice(5):"收盤配對未齊");
 }
 
 function portfolioLiveMarketNote(rows){
@@ -1624,7 +1600,8 @@ function render(){
   portfolioSnapshot=buildPortfolioSnapshot();
   const rows=holdings.map(h=>{
     const quote=portfolioSnapshot.quotes.get(h.code);
-    const close=Number(quote.close);
+    const close=quote.close;
+    if(!Number.isFinite(close))return {...h,...quote,value:null,netSellValue:null,pnl:null,ret:null};
     const value=Math.round(h.qty*close);
     // 券商試算口徑：依「庫存原始批次」逐批估算賣出成本，再加總。
     // 三民券商畫面會對每個庫存批次分別無條件捨去手續費/證交稅，
@@ -1642,8 +1619,9 @@ function render(){
     return {...h,...quote,close,value,netSellValue,sellFee,sellTax,pnl,ret,quoteDate:quote.date};
   });
   const totalCost=rows.reduce((s,x)=>s+x.cost,0);
-  const marketValue=rows.reduce((s,x)=>s+x.value,0);
-  const unrealized=rows.reduce((s,x)=>s+x.pnl,0);
+  const valued=rows.every(x=>Number.isFinite(x.value));
+  const marketValue=valued?rows.reduce((s,x)=>s+x.value,0):NaN;
+  const unrealized=valued?rows.reduce((s,x)=>s+x.pnl,0):NaN;
   const totalPnl=REALIZED_TOTAL+unrealized;
   const totalReturn=100*totalPnl/CAPITAL;
   const actualAssets=marketValue+CASH;
@@ -1651,17 +1629,22 @@ function render(){
   const officialDay=pricePayload.portfolio_daily?.trade_date;
   const liveNote=portfolioLiveMarketNote(rows);
   $("marketDate").textContent=portfolioRefreshLabel(lastQuoteRefreshAt);
-  $("marketDate").title="最後成功讀取持股行情的台北時間，非成交時間。\n"+(liveNote||(officialDay&&rows.every(r=>r.quoteDate===officialDay)?"官方收盤："+officialDay:"價格來源／日期不完整"));
+  $("marketDate").title="最後成功讀取持股行情的台北時間，非成交時間。\n"+(liveNote||(Number.isFinite(portfolioSnapshot.daily.amount)&&!portfolioSnapshot.daily.live&&officialDay&&rows.every(r=>r.quoteDate===officialDay)?"官方收盤："+officialDay:"價格來源／日期不完整"));
   renderPortfolioMetrics(rows,totalCost,marketValue,unrealized,totalPnl,totalReturn);
-  $("actualAssets").textContent=nf.format(actualAssets);
-  $("restoredAssets").textContent=nf.format(restoredAssets); $("restoredAssets").className="r "+cls(restoredAssets-CAPITAL);
+  $("actualAssets").textContent=valued?nf.format(actualAssets):"—";
+  $("restoredAssets").textContent=valued?nf.format(restoredAssets):"—"; $("restoredAssets").className=valued?"r "+cls(restoredAssets-CAPITAL):"r";
   renderHoldingsStrengthBoard(rows);
   $("sumCost").textContent=nf.format(totalCost);
-  $("sumValue").textContent=nf.format(marketValue);
-  $("sumPnl").textContent=sign(unrealized); $("sumPnl").className=cls(unrealized);
-  $("sumRet").textContent=pct(100*unrealized/totalCost); $("sumRet").className=cls(unrealized);
+  $("sumValue").textContent=valued?nf.format(marketValue):"—";
+  $("sumPnl").textContent=valued?sign(unrealized):"—"; $("sumPnl").className=valued?cls(unrealized):"";
+  $("sumRet").textContent=valued?pct(100*unrealized/totalCost):"—"; $("sumRet").className=valued?cls(unrealized):"";
   const displayRows=applyHoldingsSort(rows);
-  $("holdingsRows").innerHTML=displayRows.map(h=>'<tr><td><button class="stock-detail-link" type="button" data-trade-detail="'+h.code+'" aria-haspopup="dialog"><span><span class="name">'+h.name+'</span><span class="code" style="display:block">'+h.code+'</span></span><span class="detail-chevron" aria-hidden="true">›</span></button></td><td>'+nf.format(h.qty)+'</td><td>'+h.avg.toFixed(2)+'</td><td>'+nf.format(h.cost)+'</td><td>'+h.close.toFixed(2)+'</td><td>'+nf.format(h.value)+'</td><td><span class="pill '+cls(h.pnl)+'">'+sign(h.pnl)+'</span></td><td class="'+cls(h.ret)+'"><b>'+pct(h.ret)+'</b></td><td>'+h.source+'</td></tr>').join("");
+  $("holdingsRows").innerHTML=displayRows.map(h=>{
+    const amounts=Number.isFinite(h.close)
+      ?'<td>'+h.close.toFixed(2)+'</td><td>'+nf.format(h.value)+'</td><td><span class="pill '+cls(h.pnl)+'">'+sign(h.pnl)+'</span></td><td class="'+cls(h.ret)+'"><b>'+pct(h.ret)+'</b></td>'
+      :'<td>—</td>'.repeat(4);
+    return '<tr><td><button class="stock-detail-link" type="button" data-trade-detail="'+h.code+'" aria-haspopup="dialog"><span><span class="name">'+h.name+'</span><span class="code" style="display:block">'+h.code+'</span></span><span class="detail-chevron" aria-hidden="true">›</span></button></td><td>'+nf.format(h.qty)+'</td><td>'+h.avg.toFixed(2)+'</td><td>'+nf.format(h.cost)+'</td>'+amounts+'<td>'+h.source+'</td></tr>';
+  }).join("");
   updateHoldingsSortHeaders();
 }
 

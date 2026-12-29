@@ -33,19 +33,21 @@
     if (!results[group]) group=0;
     const top=Validation.stats(all[0].rows,n,bench,unique);
     const confirmed=Validation.stats(signals[2].rows,n,bench,unique);
-    const countedSignals=signals[2].rows.filter(x=>x.opening===Validation.openingLabels[0]).length;
+    const opened=confirmed.details.filter(x=>Validation.openingLabels.slice(0,3).includes(x.opening));
+    const inside=opened.filter(x=>x.opening===Validation.openingLabels[0]).length;
     const repeated=Validation.stats(items.filter(x=>x.rank),n,bench);
     $("metrics").innerHTML=tile("推薦日",selected.length+" 天",selected[0]+" – "+selected.at(-1))+
       tile("前 5 名 · "+n+" 日均報酬",signed(top.avg),top.count+" 筆有效 ／ "+top.total+" 筆")+
-      tile("已出訊號 · "+n+" 日上漲率",ratio(confirmed.win),confirmed.count+" 筆有效 ／ "+confirmed.total+" 筆")+
+      tile("已出訊號 · "+n+" 日上漲率",ratio(confirmed.win),confirmed.count+" / "+confirmed.total+" 筆有效 · 推薦收盤起，非交易勝率")+
       tile("前 50 名 · 重複推薦",repeated.repeats+" 筆",repeated.size+" 檔不同股票");
     $("tabs").innerHTML=Object.entries(tabs).map(([id,t])=>btn(t[0],id,tab===id)).join("");
     $("periods").innerHTML=Validation.horizons.map(h=>btn(h+" 日",h,n===h)).join("");
     $("title").textContent=tabs[tab][1];
-    $("intro").textContent=tabs[tab][2]+(tab==="signals"?" 全區間逐次計有 "+countedSignals+" 筆開在區間內。":"");
+    $("intro").textContent=tabs[tab][2]+(tab==="signals"?
+      " 已出訊號 "+confirmed.total+" 筆，開盤可判定 "+opened.length+" 筆，其中 "+inside+" 筆在區間內。開盤符合不代表成交。":"");
     const headers=waves?["分組","5日 +5%","10日 +10%","20日 +15%","20日 +20%","20日仍上漲","20日均最大跌幅","20日最差跌幅"]:
       risk?["分組","有效／總數","開盤起上漲率","開盤起均報酬","漲 ≥5%","跌 ≥5%","觸失敗線／有線","觸線後回升","未到期","缺資料"]:
-      ["分組","有效／總數","上漲率","平均報酬","均最大跌幅","最差跌幅","同期 0050","超額","未到期","缺資料","重複"];
+      ["分組","有效／總數","上漲率","全樣本均報酬","均最大跌幅","最差跌幅","配對／有效","配對個股","配對 0050","配對超額","未到期","缺資料","重複"];
 
     $("table").innerHTML=table(headers,results.map((s,i)=>{
       if(waves){
@@ -56,12 +58,12 @@
       const count=s.count+" / "+s.total;
       return tr(risk?[s.label,count,meter(s.openWin),signed(s.openAvg),s.count?s.bigUp:"—",s.count?s.bigDown:"—",
         s.stopSample?s.stopped+" / "+s.stopSample:"—",s.stopped?s.rebounds+" / "+s.stopped:"—",s.pending,s.missing]:
-        [s.label,count,meter(s.win),signed(s.avg),signed(s.avgLow),signed(s.worst),signed(s.ref)+'<small>'+s.paired+' 筆配對</small>',
+        [s.label,count,meter(s.win),signed(s.avg),signed(s.avgLow),signed(s.worst),s.paired+" / "+s.count,signed(s.pairedAvg),signed(s.ref),
         signed(s.excess," 點"),s.pending,s.missing,s.repeats],i);
     }));
     $("note").textContent="點選分組看明細，表格可左右滑動。"+(waves?"上方天數切換摘要及明細，波段表採固定天數；同一檔可出現在不同分組。":
       risk?"觸線以最低價 ≤ 原失敗線判定。回升＝觸線後的另一交易日最高價達推薦收盤 +5%，不推斷當天先後。最後一列涵蓋所有具有效失敗線的訊號。":
-      "上漲率和報酬從推薦收盤起算。超額單位為百分點。重複是該組中同股首次以後的筆數。");
+      "上漲率和報酬從推薦收盤起算。配對超額＝同一批個股平均－0050 平均（百分點），缺基準只排除該筆比較。重複是該組中同股首次以後的筆數。");
     details();
   }
 
@@ -112,7 +114,7 @@
           unavailable.push(day);
           continue;
         }
-        const entries=Validation.collect(snap,paths?.[day],days.at(-1),days);
+        const entries=Validation.collect(snap,paths?.[day],days.at(-1),days,bench);
         if(day!==days.at(-1)&&(!paths?.[day]||!entries[0]?.calendarOK)) missing.push(day);
         if(snap.status!=="ready")partial++;
         all.push(...entries);
@@ -127,7 +129,7 @@
       missing.length?"後續行情缺漏："+missing.join("、"):"",
       bench.size?"":"0050 暫無資料，超額報酬留空。"].filter(Boolean).join(" ");
     if(!items.length)return;
-    n=Validation.horizons.filter(h=>items.some(r=>r.calendarOK&&r.dates.length>=h)).at(-1)||1;
+    n=Validation.horizons.filter(h=>items.some(r=>r.dates.length>=h)).at(-1)||1;
     group=0;
     $("query").value="";
     render();

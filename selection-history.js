@@ -6,15 +6,19 @@ const grid=obj=>'<div class="grid">'+Object.entries(obj).map(([k,v])=>'<div><sma
 const detail=(t,h)=>"<details><summary>"+esc(t)+"</summary>"+h+"</details>";
 const text=(...parts)=>'<p>'+parts.filter(Boolean).map(esc).join(" · ")+'</p>';
 const tabs={candidates:"觀察榜",nearby:"接近買點",signals:"已出訊號",tracking:"跨日追蹤",swing:"日線波段",lab:"交易機會",all:"全部"};
-let dates=[],snap,perf,mode="candidates",token=0;
+let dates=[],snap,perf,mode="candidates",token=0,closes=new Map();
 
 function performanceHtml(x,record){
- const days=record?.dates||[], bars=record?.bars[x.code]||[];
+ const days=record.dates, bars=days.map((_,i)=>{
+   const b=record.bars?.[x.code]?.[i];
+   return Validation.validBar(b)?b:null;
+ });
  const delta=p=>Number.isFinite(p)&&x.close>0?(p/x.close-1)*100:null;
  const pct=p=>{const v=delta(p);return v==null?"缺資料":'<span class="'+(v>0?"up":v<0?"down":"")+'">'+(v>0?"+":"")+v.toFixed(2)+"%</span>"};
- const label=n=>n>days.length?"未到期":pct(bars[n-1]?.[3]);
- const full=days.length&&days.every((_,i)=>bars[i]);
- const extent=fn=>!days.length?"未到期":!full?"缺資料":pct(fn===Math.max?Math.max(...bars.map(b=>b[1])):Math.min(...bars.map(b=>b[2])));
+ const unavailable=record.calendarOK?"未到期":"缺資料";
+ const label=n=>n>days.length?unavailable:bars.slice(0,n).every(Boolean)?pct(bars[n-1][3]):"缺資料";
+ const full=record.calendarOK&&days.length&&bars.every(Boolean);
+ const extent=fn=>!days.length?unavailable:!full?"缺資料":pct(fn===Math.max?Math.max(...bars.map(b=>b[1])):Math.min(...bars.map(b=>b[2])));
  const items=[1,5,10,20].map(n=>[n+" 日",label(n)]).concat([["期間最高",extent(Math.max)],["期間最低",extent(Math.min)]]);
  let h='<div class="grid">'+items.map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join("")+'</div>';
  if(!days.length)return h;
@@ -85,10 +89,12 @@ async function show(d){
    if(gen!==token)return;
    snap=data[d];
    if(snap.day!==d)throw Error("date");
-   perf=outcomes[d];
+   const path=outcomes?.[d];
+   perf={bars:path?.bars,...Validation.sessions(d,path,dates.at(-1),dates,closes)};
    const t=snap.summary;
    $("stats").innerHTML="<strong>"+esc(d)+" 收盤</strong>　"+esc(t.pool)+" 檔掃描 · 月線上 "+esc(t.above)+" · 上漲 "+esc(t.up)+" ／ 下跌 "+esc(t.down)+
-    text(perf?"追蹤至 "+perf.dates.at(-1):i===dates.length-1?"等待下一個交易日":"後續行情尚未取得",
+    text(perf.dates.length?"追蹤至 "+perf.dates.at(-1):i===dates.length-1?"等待下一個交易日":"後續行情尚未取得",
+      !perf.calendarOK&&"交易日缺漏或未核實，不以後日替代",
       snap.status!=="ready"&&"部分行情未通過驗證，僅列當時有效結果");
    $("foot").textContent="Pstock 當日報表 "+snap.updated+" ｜ 程式 "+snap.version.slice(0,10)+" ｜ — 表示未保存或不適用。";
    render();
@@ -98,7 +104,10 @@ async function show(d){
 }
 async function init(){
  try{
-   dates=Object.keys(await get("index")).filter(d=>/^\d{4}-\d\d-\d\d$/.test(d)).sort();
+   const [index,cache]=await Promise.all([get("index"),
+     fetch("data/portfolio_close_cache.json",{cache:"no-cache"}).then(r=>r.ok?r.json():null).catch(()=>null)]);
+   closes=Validation.benchmark(cache);
+   dates=Object.keys(index).filter(Validation.validDay).sort();
    if(!dates.length)throw Error();
    $("saved").innerHTML=dates.map(d=>'<option value="'+d+'">已存 '+d+'</option>').join("");
    Object.assign($("day"),{min:dates[0],max:dates.at(-1),disabled:false});

@@ -4,7 +4,8 @@ const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
 const {join}=require('node:path');
 const html=readFileSync(join(__dirname,'..','index.html'),'utf8');
-const code=html.slice(html.indexOf('function portfolioInSession('),html.indexOf('async function loadPortfolioHistory('));
+const calendar=readFileSync(join(__dirname,'..','trade-calendar.js'),'utf8');
+const code=calendar+'\n'+html.slice(html.indexOf('function portfolioInSession('),html.indexOf('async function loadPortfolioHistory('));
 const boot=new Function('pricePayload','liveOk','livePrices','taipeiNowParts','isTaiwanMarketHours',code+'return {portfolioDailyChange,portfolioQuote,portfolioDailyDisplay,portfolioDailyCalendar,portfolioDailyPreviousScheduled,portfolioDailyCalculate}');
 const day='2026-12-16',prev='2026-12-15';
 const pair=(close,market_date)=>({close,market_date,source:'official'});
@@ -115,7 +116,7 @@ function dashboard(storage=new Map()){
   const nodes={},get=id=>nodes[id]??={id,setAttribute(){},removeAttribute(){}};
   const store={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
   const items=[{code:'1111',qty:1,fallback:50},{code:'2222',qty:1,fallback:60}];
-  const src=part('let pricePayload=','let holdingsSort=')+
+  const src=calendar+'\n'+part('let pricePayload=','let holdingsSort=')+
     part('let portfolioSnapshot=','async function loadPortfolioHistory(')+
     part('function renderRealized()','\nrestoreQuotes();')+
     `let response={},ticks=[];
@@ -188,6 +189,42 @@ test('same-day last good ticks survive a timeout with an explicit retention labe
 test('daily change uses the same per-position rounding as market value',async()=>{
   const snap=await dashboard().refresh(payload(100.55,100.55),[]);
   assert.equal(snap.daily.amount,2);
+});
+test('partial live and official inputs do not mix ticks with yesterday or static fallback',async()=>{
+  const app=dashboard(),p=payload(110,null);
+  p.prices={...p.prices,2222:pair(99,prev)};
+  const s=await app.refresh(p,[tick('1111',105)]);
+  assert.equal(s.daily.amount,null);
+  assert.equal(s.quotes.get('1111').close,105);
+  assert.equal(s.quotes.get('2222').close,null);
+  assert.match(s.quotes.get('2222').source,/缺價/);
+  assert.equal((await dashboard().refresh(null,[])).quotes.get('2222').close,null);
+  const complete=await app.refresh(payload(),[]);
+  assert.equal(complete.daily.amount,35);
+  assert.equal(complete.quotes.get('2222').close,125);
+});
+test('yesterday-only data cannot mark a failed refresh as current after open',async()=>{
+  const app=dashboard();
+  await app.refresh({prices:{1111:pair(100,prev)}},null);
+  assert.equal(app.nodes.quoteRefreshStatus.textContent,'更新失敗');
+});
+test('a missing prior can complete a cached close but replaying only that prior is not a refresh',async()=>{
+  const app=dashboard(),first=payload(),priorOnly=payload();
+  delete first.portfolio_daily.previous_prices['2222'];
+  priorOnly.prices={};
+  priorOnly.portfolio_daily.prices={};
+  assert.equal((await app.refresh(first,null)).daily.amount,null);
+  assert.equal((await app.refresh(priorOnly,null)).daily.amount,35);
+  assert.equal(app.nodes.quoteRefreshStatus.textContent,'');
+  assert.equal((await app.refresh(priorOnly,null)).daily.amount,35);
+  assert.equal(app.nodes.quoteRefreshStatus.textContent,'更新失敗');
+});
+test('a tick without previous price cannot degrade the same verified tick',async()=>{
+  const app=dashboard(),ticks=[tick('1111',102),tick('2222',120)];
+  await app.refresh(null,ticks);
+  const s=await app.refresh(null,[{...ticks[0],'200031':null},ticks[1]]);
+  assert.equal(s.daily.amount,22);
+  assert.equal(s.quotes.get('1111').retained,true);
 });
 test('chart data rejects future, broken, missing-volume and conflicting tails while retaining real zeros',()=>{
   const history={tickers:{}},cutoff='2026-12-16';
