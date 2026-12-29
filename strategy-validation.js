@@ -74,7 +74,7 @@
     $("hint").textContent="有效 "+s.count+" 筆，涵蓋 "+s.days+" 個推薦日｜未到期 "+s.pending+"｜缺資料 "+s.missing+
       "｜重複 "+s.repeats+"｜顯示 "+rows.length+" 筆。點股票回看當日依據。";
     $("detailRows").innerHTML=rows.length?table(
-      ["推薦日","股票","當時狀態","名次／觀察分","推薦收盤","次日開盤","開盤判定","期末／狀態","收盤起報酬","開盤起報酬","最高漲幅","最大跌幅","觸線日","觸線後回升"],
+      ["推薦日","股票","當時狀態","名次／觀察分","推薦收盤","次日開盤","開盤判定","驗證完成日／進度","收盤起報酬","開盤起報酬","最高漲幅","最大跌幅","觸線日","觸線後回升"],
       rows.map(r=>{
         const link='selection-history.html?day='+r.day+'&amp;code='+encodeURIComponent(r.code);
         return tr([esc(r.day)+(r.repeat?"<small>重複</small>":""),'<a href="'+link+'">'+esc(r.code+" "+r.name)+'</a>',
