@@ -3,7 +3,8 @@
 const Validation = (() => {
   const calendar = typeof module!=="undefined" ? require("./trade-calendar.js") :
     {portfolioDailyCalendar,portfolioDailyPreviousScheduled};
-  const horizons = [1, 5, 10, 15, 20];
+  const horizons = [1, 5, 10, 15, 20, 30, 60];
+  const maxSessions = horizons.at(-1);
   const positive = n => Number.isFinite(n) && n > 0;
   const validDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s) &&
     Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10) === s;
@@ -57,7 +58,7 @@ const Validation = (() => {
     // Official trading evidence can flag a conflict, but missing ETF data cannot erase a session.
     const evidence = [...known,...closes.keys()];
     if (Array.isArray(raw)) {
-      for (const d of raw.slice(0,20)) {
+      for (const d of raw.slice(0,maxSessions)) {
         const prev = dates.at(-1) || day;
         if (!validDay(d) || d<=prev || d>latest || raw.indexOf(d)!==raw.lastIndexOf(d)
             || calendar.portfolioDailyCalendar(d).state!=="scheduled"
@@ -67,7 +68,7 @@ const Validation = (() => {
       }
     }
     const calendarOK = Array.isArray(raw) && raw.length===dates.length &&
-      (dates.length===20 || (dates.at(-1)||day)===latest);
+      (dates.length===maxSessions || (dates.at(-1)||day)===latest);
     return {dates,calendarOK};
   }
   function collect(snap,record,latest,known,closes) {

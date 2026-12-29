@@ -1,4 +1,4 @@
-"""Archive only published fields and the next 20 verified sessions, not entire feeds."""
+"""Archive published fields and a bounded path of verified subsequent sessions."""
 import json
 import os
 from datetime import date
@@ -6,6 +6,8 @@ from statistics import mean
 
 from history_integrity import valid_bar, recent_continuous_history
 from trade_quality import atr14
+
+RETURN_SESSIONS = 60
 
 
 def read(path):
@@ -134,13 +136,13 @@ def capture(root, p, calendar, history, version=None):
         if start not in calendar or start>=day:
             continue
         i = calendar.index(start)
-        dates = calendar[i+1:i+21]
+        dates = calendar[i+1:i+1+RETURN_SESSIONS]
         file = start[:7]+"-returns.json"
         record = load(file).setdefault(start, {"dates":[], "bars":{}})
         if record["dates"] != dates[:len(record["dates"])]:
             print("::warning::Calendar mismatch: "+start)
             continue
-        if len(record["dates"])==20 and i+21<len(calendar):
+        if len(record["dates"]) == RETURN_SESSIONS and dates[-1] < day:
             continue
         record["dates"] = dates
         for code in load(start[:7]+".json")[start]["rows"]:

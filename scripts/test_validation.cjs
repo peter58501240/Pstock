@@ -14,6 +14,29 @@ function fixture(extra={},prices={},latest=days[20]){
   return V.collect(snap,{dates:days.slice(1),bars:{"1234":bars},...prices},latest,days)[0];
 }
 const stats=(r,n=1)=>V.stats([r],n,new Map());
+test("30/60 sessions preserve shorter results over year-end and holidays",()=>{
+  const cal=require("../trade-calendar.js"), dates=days.slice(1);
+  for(let t=Date.parse("2026-12-31");dates.length<60;t+=86400000){
+    const d=new Date(t).toISOString().slice(0,10);
+    if(cal.portfolioDailyCalendar(d).state==="scheduled")dates.push(d);
+  }
+  assert.deepEqual(V.horizons,[1,5,10,15,20,30,60]);
+  const bars=dates.map(()=>[100,112,90,110]);
+  const row=(ds,b=bars)=>fixture({},{dates:ds,bars:{1234:b}},ds.at(-1));
+  for(const n of [20,21,29,30,59,60]){
+    const r=row(dates.slice(0,n));
+    for(const h of V.horizons)assert.equal(stats(r,h)[h<=n?"count":"pending"],1);
+  }
+  const bench=new Map([days[0],...dates].map(d=>[d,100]));
+  assert.ok(Math.abs(V.stats([row(dates)],60,bench).excess-10)<1e-8);
+  bench.delete(dates[30]);
+  assert.equal(V.stats([row(dates)],60,bench).excess,null);
+  for(const r of [row(dates,bars.map((v,i)=>i===30?null:v)),
+                  row(dates.filter((_,i)=>i!==30)),row(dates.toSpliced(30,0,dates[30]))]){
+    assert.equal(stats(r,30).count,1);
+    assert.equal(stats(r,60).missing,1);
+  }
+});
 function single(day,end,close=110,known=[day,end],cache=null){
   const snap={day,rows:{A:{close:100,plans:[{stage:"confirmed",opening:[98,105]}]}},
     lists:{signals:["A"],candidates:["A"],nearby:[],swing:[],lab:[]}};

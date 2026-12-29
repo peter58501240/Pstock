@@ -19,7 +19,7 @@ function performanceHtml(x,record){
  const label=n=>n>days.length?unavailable:bars.slice(0,n).every(Boolean)?pct(bars[n-1][3]):"缺資料";
  const full=record.calendarOK&&days.length&&bars.every(Boolean);
  const extent=fn=>!days.length?unavailable:!full?"缺資料":pct(fn===Math.max?Math.max(...bars.map(b=>b[1])):Math.min(...bars.map(b=>b[2])));
- const items=[1,5,10,20].map(n=>[n+" 日",label(n)]).concat([["期間最高",extent(Math.max)],["期間最低",extent(Math.min)]]);
+ const items=Validation.horizons.map(n=>[n+" 日",label(n)]).concat([["期間最高",extent(Math.max)],["期間最低",extent(Math.min)]]);
  let h='<div class="grid">'+items.map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join("")+'</div>';
  if(!days.length)return h;
  const check=(title,fn)=>{

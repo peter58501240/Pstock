@@ -163,7 +163,7 @@
     if(!days.length){$("status").textContent="尚無已存推薦。";return}
     bench=Validation.benchmark(cache);
     for(const el of [$("from"),$("to")])Object.assign(el,{min:days[0],max:days.at(-1)});
-    $("from").value=days.at(-60)||days[0];
+    $("from").value=days.at(-120)||days[0];
     $("to").value=days.at(-1);
     $("apply").disabled=false;
     await load();

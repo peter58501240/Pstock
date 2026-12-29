@@ -7,7 +7,7 @@ from selection_archive import capture, read
 
 class TestArchive(unittest.TestCase):
     def test_capture(self):
-        dates = [(date(2026,1,1)+timedelta(days=i)).isoformat() for i in range(92)]
+        dates = [(date(2026,1,1)+timedelta(days=i)).isoformat() for i in range(131)]
         bars = [[d,10,11,9,10,100] for d in dates]
         x = dict(code="0001",close=10,name="測試",market="上市",score=82,reason="原始")
         with tempfile.TemporaryDirectory() as tmp:
@@ -39,9 +39,16 @@ class TestArchive(unittest.TestCase):
             bars[71][4]=None
             save(91)
             result = read(root/(month+"-returns.json"))[dates[69]]
-            self.assertEqual(result["dates"],dates[70:90])
+            self.assertEqual(result["dates"],dates[70:92])
             self.assertEqual(result["bars"]["0001"][0],[10,11,9,10])
             self.assertIsNone(result["bars"]["0001"][1])
+            bars[70][4] = 11
+            for n in (29,30,59,60,61):
+                save(69+n)
+                path = read(root/(month+"-returns.json"))[dates[69]]
+                self.assertEqual(path["dates"], dates[70:70+min(n,60)])
+                self.assertEqual(path["bars"]["0001"][:22], result["bars"]["0001"])
+                self.assertEqual(len(path["bars"]["0001"]), min(n,60))
             self.assertEqual(read(start)[dates[69]],original)
             from selection_archive import enrich
             row = dict(original["rows"]["0001"])
