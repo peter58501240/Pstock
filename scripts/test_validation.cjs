@@ -42,6 +42,13 @@ function single(day,end,close=110,known=[day,end],cache=null){
     lists:{signals:["A"],candidates:["A"],nearby:[],swing:[],lab:[]}};
   return V.collect(snap,{dates:[end],bars:{A:[[100,115,85,close]]}},end,known,V.benchmark(cache))[0];
 }
+test("July 13 is D+1 after July 9; missing either traded session still blocks",()=>{
+  const a="2026-07-09",b="2026-07-13";
+  assert.equal(stats(single(a,b)).count,1);
+  assert.equal(stats(single("2026-07-08",b)).missing,1);
+  assert.equal(stats(single(a,"2026-07-14")).missing,1);
+  assert.equal(stats(single(a,"2026-07-10")).missing,1);
+});
 test("a missing recommendation AND a missing quote cannot move D+2 into D+1",()=>{
   const [a,b,c]=days.slice(15,18);
   const cache={basis:"official_unadjusted_close",days:{[b]:{"0050":{market_date:b,close:108,source:"TWSE MI_INDEX JSON"}}}};

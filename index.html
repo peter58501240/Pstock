@@ -1727,10 +1727,21 @@ function updateTrendDateTicks(){
     "xaxis.hoverformat":"%Y/%-m/%-d"
   });
 }
+function trendAxisMs(value){
+  // Plotly pan/zoom returns timezone-free calendar coordinates, not local times.
+  if(typeof value==="string"&&/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d(?:\.\d+)?)?$/.test(value)){
+    return dateMs(value.replace(" ","T")+"Z");
+  }
+  return dateMs(value);
+}
+function trendViewRange(){
+  const r=$("trendChart")?.layout?.xaxis?.range;
+  // Preserve Plotly's sub-millisecond precision across layer redraws.
+  return Array.isArray(r)&&r.length===2?r.slice():null;
+}
 function currentXRange(){
-  const chart=$("trendChart");
-  const r=chart?.layout?.xaxis?.range;
-  if(Array.isArray(r)&&r.length===2) return [new Date(r[0]).getTime(),new Date(r[1]).getTime()];
+  const r=trendViewRange();
+  if(r)return r.map(trendAxisMs);
   if(currentTrendBars.length){
     return [
       dateMs(currentTrendBars[0].date),
@@ -1744,7 +1755,7 @@ async function zoomTrend(factor){
   if(!r) return;
   const mid=(r[0]+r[1])/2;
   const half=(r[1]-r[0])*factor/2;
-  await Plotly.relayout("trendChart",{"xaxis.range":[new Date(mid-half),new Date(mid+half)]});
+  await Plotly.relayout("trendChart",{"xaxis.range":[new Date(mid-half).toISOString(),new Date(mid+half).toISOString()]});
   updateTrendDateTicks();
   scheduleTrendAutoscale();
 }
@@ -1774,7 +1785,7 @@ function bindTrendPinch(){
     const scale=pinchState.distance/d;
     const mid=(pinchState.range[0]+pinchState.range[1])/2;
     const half=(pinchState.range[1]-pinchState.range[0])*scale/2;
-    Plotly.relayout(chart,{"xaxis.range":[new Date(mid-half),new Date(mid+half)]});
+    Plotly.relayout(chart,{"xaxis.range":[new Date(mid-half).toISOString(),new Date(mid+half).toISOString()]});
     updateTrendDateTicks();
     scheduleTrendAutoscale();
   },{passive:false});
@@ -2161,12 +2172,20 @@ function horizontalCandleTests(level,bars,atr,type,startI=0){
   }
   return hits;
 }
-function recentEmergingLevel(pivots,bars,atr,type){
+function horizontalSide(level,bars,tolerance){
+  const current=Number(bars[bars.length-1].close);
+  if(level<current-tolerance) return "S";
+  if(level>current+tolerance) return "R";
+  return bars.slice(-5).filter(b=>Number(b.close)>=level).length>=3?"S":"R";
+}
+
+function recentEmergingLevel(pivots,bars,atr,type,sideFilter){
   const last=bars.length-1,current=Number(bars[last].close),a=atrAt(atr,last,bars);
   const wanted=type==="R"?"H":"L";
   const recent=pivots.filter(p=>p.type===wanted&&last-p.i<=24);
   let best=null;
   for(const p of recent){
+    if(sideFilter&&sideFilter(p.y)!==type) continue;
     const distancePct=Math.abs(p.y-current)/Math.max(current,0.01);
     const distanceATR=Math.abs(p.y-current)/Math.max(a,0.01);
     if(distancePct>0.09||distanceATR>5.2) continue;
@@ -2190,8 +2209,9 @@ function recentEmergingLevel(pivots,bars,atr,type){
   return best;
 }
 
-function chooseHorizontalLevels(pivots,bars,atr,type,priorityStart,maxCount=2){
+function chooseHorizontalLevels(pivots,bars,atr,type,priorityStart,maxCount=2,chartOnly=false){
   const last=bars.length-1,current=Number(bars[last].close),a=atrAt(atr,last,bars);
+  const sideOf=level=>horizontalSide(level,bars,Math.max(a*0.20,current*0.0025));
   const clusters=levelClusters(pivots,bars,atr);
   const candidates=[];
 
@@ -2202,15 +2222,7 @@ function chooseHorizontalLevels(pivots,bars,atr,type,priorityStart,maxCount=2){
       if(!spaced.length||p.i-spaced[spaced.length-1].i>=4) spaced.push(p);
     }
 
-    const nearThreshold=Math.max(a*0.20,current*0.0025);
-    let side;
-    if(level<current-nearThreshold) side="S";
-    else if(level>current+nearThreshold) side="R";
-    else{
-      const recent=bars.slice(-5).filter(b=>Number(b.close)>=level).length;
-      side=recent>=3?"S":"R";
-    }
-    if(side!==type) continue;
+    if(sideOf(level)!==type) continue;
 
     const rawTests=horizontalCandleTests(level,bars,atr,type,Math.max(0,(spaced[0]?.i??last)-45));
     if(spaced.length<2&&rawTests.length<2) continue;
@@ -2241,7 +2253,8 @@ function chooseHorizontalLevels(pivots,bars,atr,type,priorityStart,maxCount=2){
   }
 
   // Add one newly formed nearby level even before it has matured into a multi-pivot cluster.
-  const emerging=recentEmergingLevel(pivots,bars,atr,type);
+  // Pattern scans retain their original pivot-based reaction evidence.
+  const emerging=recentEmergingLevel(pivots,bars,atr,type,chartOnly?sideOf:null);
   if(emerging&&!candidates.some(c=>Math.abs(c.level-emerging.level)<Math.max(a*0.75,current*0.012))){
     candidates.push(emerging);
   }
@@ -2261,6 +2274,59 @@ function chooseHorizontalLevels(pivots,bars,atr,type,priorityStart,maxCount=2){
     selected.push(cand);
   }
   return selected;
+}
+function distinctHorizontalLevels(resistances,supports,tolerance){
+  // Resolve overlapping zones before applying the two-line display cap per side.
+  const kept=[];
+  const ranked=[...resistances,...supports].sort((a,b)=>
+    Number(!!a.emerging)-Number(!!b.emerging)||b.score-a.score);
+  for(const c of ranked){
+    if(!kept.some(k=>k.type!==c.type&&Math.abs(k.level-c.level)<=tolerance)) kept.push(c);
+  }
+  const pick=xs=>xs.filter(x=>kept.includes(x)).slice(0,2);
+  return {resistances:pick(resistances),supports:pick(supports)};
+}
+function trendPlotAxis(dates,shapes){
+  const closed=[],gaps=[];
+  const day=86400000;
+  for(let i=1;i<dates.length;i++){
+    const end=Date.parse(dates[i]);
+    let missing=false;
+    for(let t=Date.parse(dates[i-1])+day;t<end;t+=day){
+      const date=new Date(t);
+      if([0,6].includes(date.getUTCDay()))continue;
+      const iso=date.toISOString().slice(0,10);
+      if(typeof portfolioDailyCalendar==="function"&&portfolioDailyCalendar(iso).state==="closed")closed.push(iso);
+      else missing=true;
+    }
+    if(missing)gaps.push(i);
+  }
+  const rangebreaks=[{bounds:["sat","mon"]}];
+  if(closed.length)rangebreaks.push({values:closed});
+  // Keep unknown/missing trading days visible. Split only the rendered line
+  // at both sides of each gap: its price advances by one observed bar.
+  if(!gaps.length)return {rangebreaks,shapes};
+  const projected=shapes.flatMap(s=>{
+    if(s.y0===s.y1)return [s];
+    const start=dates.indexOf(s.x0),end=dates.indexOf(s.x1);
+    if(start<0||end<=start)return [s];
+    const cuts=[start];
+    for(const i of gaps){
+      if(i<=start||i>end)continue;
+      if(i-1>cuts.at(-1))cuts.push(i-1);
+      cuts.push(i);
+    }
+    if(cuts.length===1)return [s];
+    if(cuts.at(-1)!==end)cuts.push(end);
+    const price=i=>i===end?s.y1:s.y0+(s.y1-s.y0)*(i-start)/(end-start);
+    return cuts.slice(1).map((i,k)=>({...s,x0:dates[cuts[k]],y0:price(cuts[k]),x1:dates[i],y1:price(i)}));
+  });
+  return {rangebreaks,shapes:projected};
+}
+function trendChartShapes(pattern,structure){
+  // Preserve the pattern style only when the horizontal segments match exactly.
+  return [...pattern,...structure.filter(s=>s.y0!==s.y1||!pattern.some(p=>
+    p.type===s.type&&p.x0===s.x0&&p.x1===s.x1&&p.y0===s.y0&&p.y1===s.y1))];
 }
 function autoTrendLines(bars){
   if(!Array.isArray(bars)||bars.length<20){
@@ -2285,8 +2351,11 @@ function autoTrendLines(bars){
   const downRecent=chooseRecentEnvelopeTrend(pool,bars,atr,"down",priorityStart);
   const up=(!upMain||(upRecent&&upRecent.score>upMain.score+4))?upRecent:upMain;
   const down=(!downMain||(downRecent&&downRecent.score>downMain.score+4))?downRecent:downMain;
-  const resistances=chooseHorizontalLevels(pool,bars,atr,"R",priorityStart,2);
-  const supports=chooseHorizontalLevels(pool,bars,atr,"S",priorityStart,2);
+  const {resistances,supports}=distinctHorizontalLevels(
+    chooseHorizontalLevels(pool,bars,atr,"R",priorityStart,Infinity,true),
+    chooseHorizontalLevels(pool,bars,atr,"S",priorityStart,Infinity,true),
+    Math.max(atrAt(atr,last,bars)*0.20,Number(bars[last].close)*0.0025)
+  );
 
   const lastDate=bars[last].date,candidates=[];
   if(up) candidates.push({
@@ -2745,7 +2814,7 @@ function renderTrend(preserveView=false){
   const code=$("trendTicker").value,info=historyPayload.tickers?.[code];
   if(!info?.bars?.length){$("trendStatus").textContent=code+" 尚無歷史資料，請稍後重新整理。";return;}
   const chart=$("trendChart"),same=trendCurrentCode===code;
-  const oldRange=preserveView&&same?currentXRange():null;
+  const oldRange=preserveView&&same?trendViewRange():null;
   currentTrendBars=info.bars;trendCurrentCode=code;
   const bars=currentTrendBars,x=bars.map(b=>b.date),maNs=[5,10,20,60,120,240];
   trendMAAll=Object.fromEntries(maNs.map(n=>[n,calcMA(bars,n)]));
@@ -2756,18 +2825,19 @@ function renderTrend(preserveView=false){
   updateTrendPatternSummary(result,bars);
   trendReadDay(same&&bars.some(b=>b.date===trendSelectedDate)?trendSelectedDate:bars.at(-1).date);
   const isMobile=window.innerWidth<=820;
-  const initialRange=oldRange?oldRange.map(t=>new Date(t).toISOString()):initialTrendRange();
+  const initialRange=oldRange||initialTrendRange();
   const traces=[
     {type:"candlestick",name:"K線",x,open:bars.map(b=>b.open),high:bars.map(b=>b.high),low:bars.map(b=>b.low),close:bars.map(b=>b.close),increasing:{line:{color:"#d92d20",width:1},fillcolor:"#d92d20"},decreasing:{line:{color:"#07883f",width:1},fillcolor:"#07883f"},yaxis:"y",hoverinfo:"none"},
     {type:"bar",name:"成交量",x,y:bars.map(b=>b.volume),yaxis:"y2",marker:{color:bars.map(b=>b.close>=b.open?"rgba(217,45,32,.60)":"rgba(7,136,63,.60)")},hoverinfo:"none"},
     ...maNs.map(n=>({type:"scatter",mode:"lines",name:"MA"+n,x,y:trendMAAll[n],line:{color:TREND_MA_COLORS[n],width:1.45},visible:trendVisibleMAs.has(n),connectgaps:false,yaxis:"y",hoverinfo:"none"}))
   ];
   const auto=trendShowStructure?autoTrendLines(bars):null;
+  const axis=trendPlotAxis(x,auto?.shapes||[]);
   const layout={margin:{l:9,r:isMobile?72:82,t:12,b:29},paper_bgcolor:"#fff",plot_bgcolor:"#fff",hovermode:"x",dragmode:"pan",showlegend:false,
-    xaxis:{type:"date",domain:[0,1],rangeslider:{visible:false},showgrid:true,gridcolor:"#eef0f3",rangebreaks:[{bounds:["sat","mon"]}],range:initialRange||undefined,tickformat:"%-m/%-d",hoverformat:"%Y/%-m/%-d",tickangle:0,tickfont:{size:10},ticklabeloverflow:"hide past domain",showspikes:true,spikemode:"across",spikesnap:"cursor",spikecolor:"#94a3b8",spikethickness:1},
+    xaxis:{type:"date",domain:[0,1],rangeslider:{visible:false},showgrid:true,gridcolor:"#eef0f3",rangebreaks:axis.rangebreaks,range:initialRange||undefined,tickformat:"%-m/%-d",hoverformat:"%Y/%-m/%-d",tickangle:0,tickfont:{size:10},ticklabeloverflow:"hide past domain",showspikes:true,spikemode:"across",spikesnap:"cursor",spikecolor:"#94a3b8",spikethickness:1},
     yaxis:{domain:[.25,1],side:"right",showgrid:true,gridcolor:"#eef0f3",fixedrange:true,ticks:"",tickfont:{size:11},ticklabelposition:"outside"},
     yaxis2:{domain:[0,.19],side:"right",showgrid:true,gridcolor:"#f3f4f6",fixedrange:true,ticks:"",tickfont:{size:10},ticklabelposition:"outside",tickformat:"~s"},
-    shapes:[...overlay.shapes,...(auto?.shapes||[])],annotations:overlay.annotations,uirevision:code};
+    shapes:trendChartShapes(overlay.shapes,axis.shapes),annotations:overlay.annotations,uirevision:code};
   const config={responsive:true,displaylogo:false,displayModeBar:false,scrollZoom:true,editable:false};
   const p=trendInitialized?Plotly.react(chart,traces,layout,config):Plotly.newPlot(chart,traces,layout,config);
   Promise.resolve(p).then(()=>{
@@ -3168,13 +3238,16 @@ function pDetectHeadShoulders(ctx,inverse){
   const neck=pLineFrom2(n1,n2),trigger=pLineY(neck,ctx.endI),dir=inverse?"up":"down",st=pDirectionalState(ctx,dir,trigger);
   const sym=1-Math.min(1,Math.abs(s1.y-s2.y)/shoulderTol);
   const score=pCommonScore(29+sym*6,18,15,st.state,pVolumeScore(ctx,st.state),pLineResidual(neck,[n1,n2],ctx)*2);
-  return pDetection({id:inverse?12:13,name:inverse?"頭肩底":"頭肩頂",family:"head_shoulders",exclusiveKey:inverse?"bottom_reversal":"top_reversal",bias:inverse?"bullish":"bearish",state:st.state,score,scale:ctx.label,
+  const detection=pDetection({id:inverse?12:13,name:inverse?"頭肩底":"頭肩頂",family:"head_shoulders",exclusiveKey:inverse?"bottom_reversal":"top_reversal",bias:inverse?"bullish":"bearish",state:st.state,score,scale:ctx.label,
     window:{startI:s1.i,endI:ctx.endI},
     anchors:[{...s1,role:"左肩"},{...h,role:"頭"},{...s2,role:"右肩"}],
     lines:[pLineDef("neckline",neck,n1.i,ctx.endI)],
     trigger:{type:inverse?"close_above":"close_below",price:trigger,confirmedI:st.confirmedI},
     invalidation:{type:inverse?"close_below":"close_above",price:s2.y},
     evidence:["左肩、頭、右肩結構完整","頭部相較兩肩明顯突出","頸線由兩個反應點形成"],warnings:[]});
+  // The neck defines identity but is not an extra shoulder or a ranking input.
+  detection.neckAnchors=[n1,n2];
+  return detection;
 }
 
 // 16 Trendline breakout/breakdown.
@@ -3307,7 +3380,7 @@ function pDetectTriple(ctx,bottom){
   const neck=pAvg([n1.y,n2.y]),dir=bottom?"up":"down",st=pDirectionalState(ctx,dir,neck);
   const sim=1-(Math.max(...extrema)-Math.min(...extrema))/Math.max(tol,0.01);
   const score=pCommonScore(29+sim*6,19,prior==="flat"?8:13,st.state,pVolumeScore(ctx,st.state),0);
-  return pDetection({
+  const detection=pDetection({
     id:bottom?17:18,name:bottom?"三重底":"三重頂",family:"triple",
     exclusiveKey:bottom?"bottom_reversal":"top_reversal",bias:bottom?"bullish":"bearish",
     state:st.state,score,scale:ctx.label,window:{startI:p1.i,endI:ctx.endI},
@@ -3318,6 +3391,8 @@ function pDetectTriple(ctx,bottom){
     evidence:[bottom?"三個低點位於同一支撐區":"三個高點位於同一壓力區","中間有兩次可見反彈／回落","中央極值未明顯突出"],
     warnings:st.state==="forming"?["尚未突破頸線區"]:[]
   });
+  detection.neckAnchors=[n1,n2];
+  return detection;
 }
 function pDetectRounded(ctx,bottom){
   const len=ctx.endI-ctx.startI+1;
@@ -3944,7 +4019,7 @@ function pDetectQuasimodo(ctx,bull){
   if(moved<0.45)return null;
   const state=moved>=0.8?"confirmed":"near_confirm";
   const score=pClamp(78+Math.min(10,moved*5)+(state==="confirmed"?5:0));
-  return pDetection({
+  const detection=pDetection({
     id:45,name:"卡西莫多反轉",family:"quasimodo",exclusiveKey:bull?"bottom_reversal":"top_reversal",
     bias:bull?"bullish":"bearish",state,score,scale:ctx.label,
     window:{startI:s1.i,endI:ctx.endI},
@@ -3955,11 +4030,14 @@ function pDetectQuasimodo(ctx,bull){
       {...retest,role:"回測"}
     ],
     lines:[pHLine("neckline",s1.y,s1.i,ctx.endI),pHLine("trend",n1.y,n1.i,ctx.endI)],
-    trigger:{type:bull?"close_above":"close_below",price:s1.y,confirmedI:state==="confirmed"?retest.i:null},
+    // The retest remains the ranking anchor, not the date of the subsequent move.
+    trigger:{type:bull?"close_above":"close_below",price:s1.y,confirmedI:null},
     invalidation:{type:bull?"close_below":"close_above",price:head.y},
     evidence:[bull?"原空頭結構先創更低低點":"原多頭結構先創更高高點",bull?"之後突破重要反彈高點":"之後跌破重要回檔低點","價格回測肩部區後反向"],
     warnings:[]
   });
+  detection.referencePivot=n1;
+  return detection;
 }
 function pDetectWolfe(ctx,bull){
   const seq=pFindLastSequence(ctx,bull?["L","H","L","H","L"]:["H","L","H","L","H"]);
@@ -4193,8 +4271,82 @@ function pDetectThreeDrives(ctx){
   });
 }
 
+function pStructureKey(d){
+  const points=d.anchors.concat(d.neckAnchors||[]);
+  if(d.referencePivot)points.push(d.referencePivot);
+  return [d.id,d.trigger.type,...points.map(a=>a.type+":"+a.date)].join("|");
+}
+function pTrackStructures(base,windows,result){
+  const {bars,atr}=base,records=new Map();
+  // A pivot is usable only when its right-hand evidence has arrived. Compress
+  // after filtering: a later pivot can replace an earlier one of the same type.
+  const groups=[base.major,base.minor,base.local];
+  const arrivals=new Set(groups.flat().map(p=>p.knownI));
+  let pivots=[];
+  for(let i=24;i<=base.lastI;i++){
+    const close=Number(bars[i].close);
+    for(const record of records.values()){
+      if(record.failedI!==null)continue;
+      const {type,price}=record.invalidation;
+      if((type==="close_below"&&close<price)||(type==="close_above"&&close>price)){
+        record.state="failed";
+        record.failedI=i;
+      }
+    }
+    const rows=bars.slice(0,i+1);
+    if(i===24||arrivals.has(i)){
+      pivots=pCompressPivots(groups.map(g=>g.filter(p=>p.knownI<=i)),atr,rows);
+    }
+    const prefix={bars:rows,atr:atr.slice(0,i+1),pivots,lastI:i,major:[],minor:[]};
+    const candidates=[];
+    for(const w of windows){
+      if(rows.length<w.min)continue;
+      const ctx=pCtx(prefix,Math.max(0,i-w.n+1),w.label);
+      for(const kind of ["asc","desc","sym"]){
+        const d=pDetectTriangle(ctx,kind);
+        if(d?.state!=="confirmed")continue;
+        candidates.push(d);
+      }
+      // Refit each neck on the prefix, never using the final projected price.
+      for(const inverse of [false,true]){
+        const reversals=[pDetectDouble(ctx,inverse),pDetectHeadShoulders(ctx,inverse),
+          pDetectTriple(ctx,inverse)];
+        if(w.label!=="長期")reversals.push(pDetectQuasimodo(ctx,inverse));
+        for(const d of reversals)if(d?.state==="confirmed")candidates.push(d);
+      }
+    }
+    // Use the existing admission floor and window deduplication. Keep the last
+    // observed boundary when the detector stops returning this structure.
+    for(const d of pSelectPatterns(prefix,candidates,"confirmed").detections){
+      const key=pStructureKey(d),prior=records.get(key);
+      if(!prior){
+        // Only the first prefix admitted by selection can establish confirmation.
+        records.set(key,{...d,trigger:{...d.trigger,confirmedI:i},lastSeenI:i,failedI:null});
+      }else if(prior.failedI===null){
+        prior.invalidation=d.invalidation;
+        prior.lastSeenI=i;
+      }
+    }
+  }
+  // Apply status after selection, without promoting old structures or rescoring.
+  for(const d of result.detections){
+    if(d.family==="triangle"&&d.state==="confirmed"){
+      d.trigger.confirmedI=records.get(pStructureKey(d))?.trigger.confirmedI??d.trigger.confirmedI;
+    }else if(["double","head_shoulders","triple","quasimodo"].includes(d.family)){
+      const r=records.get(pStructureKey(d));
+      if(!r)continue;
+      d.trigger.confirmedI=r.trigger.confirmedI;
+      d.state=r.state;
+      d.failedI=r.failedI;
+      if(d.family==="triple")d.warnings=[];
+    }
+  }
+  const tracked=[...records.values()].reverse();
+  result.triangleRecords=tracked.filter(r=>r.family==="triangle");
+  result.reversalRecords=tracked.filter(r=>r.family!=="triangle");
+}
 function pScanPatterns(bars,mode="all"){
-  if(!bars||bars.length<25) return {detections:[],history:[],primary:null,secondary:null,ambiguous:false};
+  if(!bars||bars.length<25) return {detections:[],history:[],triangleRecords:[],reversalRecords:[],primary:null,secondary:null,ambiguous:false};
   const base=pBase(bars),last=base.lastI;
   const windows=[
     {label:"短期",n:40,min:15},
@@ -4246,7 +4398,9 @@ function pScanPatterns(bars,mode="all"){
   }
   detections.push(pDetectTrendBreak(base,true),pDetectTrendBreak(base,false));
 
-  return pSelectPatterns(base,detections.filter(Boolean),mode);
+  const result=pSelectPatterns(base,detections.filter(Boolean),mode);
+  pTrackStructures(base,windows,result);
+  return result;
 }
 
 function pSelectPatterns(base,detections,mode){
@@ -4308,6 +4462,10 @@ function pAppendDates(el,result,bars){
   const d=result.primary,life=d?.lifecycle,parts=[];
   if(life)parts.push("轉折 "+bars[life.turnI].date,"可辨認 "+bars[life.knownI].date);
   if(life?.confirmedI!=null)parts.push("首次確認 "+bars[life.confirmedI].date);
+  if((d?.family==="triangle"||d?.failedI!==undefined)&&d.trigger?.confirmedI!=null){
+    parts.push("首次確認 "+bars[d.trigger.confirmedI].date);
+    if(d.failedI!=null)parts.push("已失效 "+bars[d.failedI].date);
+  }
   if(d?.isEvent&&d.trigger?.confirmedI!=null)parts.push("事件日 "+bars[d.trigger.confirmedI].date);
   parts.push("判定截至 "+bars.at(-1).date);
   const note=document.createElement("span");note.className="pattern-dates";
@@ -4315,6 +4473,30 @@ function pAppendDates(el,result,bars){
     const item=document.createElement("span");item.textContent=part;note.append(item);
   }
   el.append(note);
+  const reversals=result.reversalRecords||[];
+  for(const [title,records] of [
+    ["三角形",result.triangleRecords],
+    ["雙頂底／頭肩",reversals.filter(r=>r.family==="double"||r.family==="head_shoulders")],
+    ["三重頂底／卡西莫多",reversals.filter(r=>r.family==="triple"||r.family==="quasimodo")]
+  ]){
+    if(!records?.length)continue;
+    const details=document.createElement("details"),summary=document.createElement("summary");
+    details.className="pattern-history";
+    summary.textContent=title+"追蹤 "+records.length+" 筆（含歷史）";
+    details.append(summary);
+    for(const r of records){
+      const row=document.createElement("div");
+      const status=r.failedI===null?"尚未觸及失效條件":"已失效 "+bars[r.failedI].date;
+      row.textContent=r.name+"｜首次確認 "+bars[r.trigger.confirmedI].date+
+        "｜確認價 "+trendPrice(r.trigger.price)+"｜失效價 "+trendPrice(r.invalidation.price)+
+        "（"+bars[r.lastSeenI].date+"）｜"+status+
+        "｜錨點 "+r.anchors.map(a=>a.date).join("、")+
+        (r.neckAnchors?"｜頸線錨點 "+r.neckAnchors.map(a=>a.date).join("、"):"")+
+        (r.referencePivot?"｜結構參考點 "+r.referencePivot.date:"");
+      details.append(row);
+    }
+    el.append(details);
+  }
   const prior=result.history.filter(h=>h.lifecycle?.confirmedI!=null).sort((a,b)=>b.lifecycle.confirmedI-a.lifecycle.confirmedI);
   if(!prior.length)return;
   const details=document.createElement("details"),summary=document.createElement("summary");
@@ -4391,7 +4573,8 @@ function pOverlay(d,bars,secondary=false){
       text:at,textposition:"top center",showlegend:false,hovertemplate:"%{x|%-m/%-d}<br>%{y:.2f}<extra></extra>"});
   }
   const labelY=ys.length?Math.max(...ys):Number(bars[d.window.endI].high);
-  const labelI=d.isEvent?(d.trigger?.confirmedI??d.anchors.at(-1)?.i):end;
+  const labelI=(d.family==="triangle"||d.failedI!==undefined)?(d.trigger?.confirmedI??end):
+    d.isEvent?(d.trigger?.confirmedI??d.anchors.at(-1)?.i):end;
   annotations.push({x:bars[labelI??end].date,y:labelY,xref:"x",yref:"y",
     text:d.name+"｜"+pStateText(d.state)+" "+d.score,showarrow:false,xanchor:"right",yanchor:"bottom",
     font:{size:secondary?10:12,color:secondary?"#475569":"#111827"},bgcolor:"rgba(255,255,255,.92)",

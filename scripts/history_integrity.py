@@ -11,11 +11,13 @@ import math
 
 # Verified exchange-wide full-day closures only. Do not infer a closure
 # from an empty stock cohort or remove a real session to hide missing bars.
+# 2026-07-10: TWSE closure notice dated 2026-07-09.
+# https://www.twse.com.tw/rwd/zh/news/newsList?response=json&date=20260710
 # 2026-10-23: Typhoon closure announced by TWSE and TPEx (2026-10-22).
 # https://www.cna.com.tw/news/afe/202610220388.aspx
 # 2026-10-26: exchange holiday, Taiwan Retrocession Day substitute holiday.
 # https://www.twse.com.tw/holidaySchedule/holidaySchedule?queryYear=115&response=html
-VERIFIED_CLOSURES = frozenset({"2026-10-23", "2026-10-26"})
+VERIFIED_CLOSURES = frozenset({"2026-07-10", "2026-10-23", "2026-10-26"})
 
 
 def clean_reference_days(bars, trade_day):
@@ -218,6 +220,11 @@ def self_test():
     assert not recent_reference_is_verified("2026-11-13", "2026-11-18")
 
     # Verified holiday/typhoon closures are not missing trading sessions.
+    assert recent_reference_is_verified("2026-07-09", "2026-07-13")
+    assert not recent_reference_is_verified("2026-07-08", "2026-07-13")
+    assert not recent_reference_is_verified("2026-07-09", "2026-07-14")
+    july = [[day, 30, 31, 29, 30, 100] for day in ("2026-07-09", "2026-07-10", "2026-07-13")]
+    assert clean_reference_days(july, "2026-07-13") == ["2026-07-09", "2026-07-13"]
     assert recent_reference_is_verified("2026-10-22", "2026-10-27")
     assert not recent_reference_is_verified("2026-10-21", "2026-10-27")
     fake = [["2026-10-22",30,31,29,30,100],["2026-10-23",30,31,29,30,100],
