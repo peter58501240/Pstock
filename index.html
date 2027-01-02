@@ -173,7 +173,8 @@ button.badge.live:disabled{cursor:wait;opacity:.75}
 .pattern-history summary{cursor:pointer;font-weight:600}
 .pattern-history div{padding:4px 0;border-top:1px solid #e9edf2}
 .pattern-dates{display:flex;flex-wrap:wrap;gap:2px 10px;color:#64748b}
-.pattern-dates span{white-space:nowrap}
+.pattern-dates span{white-space:normal;overflow-wrap:anywhere}
+.pattern-dates{min-width:0;max-width:100%;font-size:13px;line-height:1.55}
 #patternStatus .pattern-dates{margin-top:4px}
 #trendPanel .trend-status{font-size:11px;padding:6px 10px}
 @media(max-width:820px){
@@ -2611,7 +2612,11 @@ async function openChart(target){
   const render=()=>{
     const info=historyPayload?.tickers?.[code];
     chartNotice(target,info);
-    if(!info?.bars?.length)return;
+    if(!info?.bars?.length){
+      if(target==="trend")renderTrend();
+      if(target==="pattern")$("patternStatus").textContent="尚無可核對的歷史資料。";
+      return;
+    }
     if(target==="fib")showFibTicker(code);
     else if(target==="pattern")renderPattern();
     else renderTrend();
@@ -2761,10 +2766,59 @@ function trendReadDay(day){
   }
   const v=document.createElement("span");v.className="tr-volume";v.textContent="量 "+nf.format(b.volume)+" 股";row.append(v);
 }
+let trendShowPair=false;
+
+// Display only: one observed anchor span is the maximum projection.
+function trendPairGuide(bars){
+  const shapes=[],notes=[];
+  if(bars.length<40)return {shapes,note:"近期兩點診斷：不足 40 根，不畫線"};
+  const base=pBase(bars),last=base.lastI;
+  const points=end=>pCtx(base,Math.max(0,end-39),"短期").pivots;
+  const pivots=points(last);
+  for(const [type,label,color] of [["H","上","#a12886"],["L","下","#007486"]]){
+    const [a,b]=pivots.filter(p=>p.type===type&&p.knownI<=last).slice(-2);
+    if(!b||b.i<=a.i){notes.push(label+"緣錨點不足");continue;}
+    const start=Math.max(a.knownI,b.knownI),stop=Math.min(last,b.i+b.i-a.i);
+    const price=i=>a.y+(b.y-a.y)*(i-a.i)/(b.i-a.i);
+    const add=(i,k,dash)=>{if(k>i)shapes.push({type:"line",xref:"x",yref:"y",
+      x0:bars[i].date,y0:price(i),x1:bars[k].date,y1:price(k),line:{color,width:2,dash}});};
+    const early=Math.min(stop,start);
+    add(a.i,early,"dot");
+    add(start,stop,"dash");
+    const value=price(last),bar=bars[last];
+    const event=type==="L"?(bar.close<value?"收在線下":bar.low<value?"下影穿線收回":""):
+      (bar.close>value?"收在線上":bar.high>value?"上影穿線收回":"");
+    const state=stop<last?"超出一個錨距，已停畫":trendPrice(value)+" "+event;
+    notes.push(label+"緣 "+a.date.slice(5)+" → "+b.date.slice(5)+"，錨點確認 "+bars[start].date+"，"+state);
+  }
+  return {shapes,note:"近期兩點診斷（非型態候選）｜新轉折會換錨；點線為事後連線，虛線為確認後延伸。"+notes.join("；")};
+}
+
+function patternLocalNote(d,bars){
+  if(d?.family!=="quasimodo")return "";
+  const [shoulder,head]=d.anchors,bull=d.bias==="bullish";
+  const start=Math.max(0,shoulder.i-40),part=bars.slice(start,head.i);
+  const beyond=part.some(b=>bull?b.low<head.y:b.high>head.y);
+  return (bull?"頭部局部低於肩部":"頭部局部高於肩部")+"（"+bars[start].date+" 至 "+head.date+
+    (beyond?(bull?" 另有更低點":" 另有更高點"):(bull?" 未見更低點":" 未見更高點"))+"）";
+}
+
+function patternTiming(d,bars){
+  if(d?.family!=="quasimodo")return "";
+  const i=d.trigger?.confirmedI,last=bars.length-1;
+  const state=d.failedI!=null||d.state==="failed"?"已失效，僅供回顧":
+    d.state==="historical"?"歷史參考":i==null||d.state!=="confirmed"?"尚未確認":
+    i===last?"本日首次確認":"原確認仍有效，非本日新訊號";
+  return [patternLocalNote(d,bars),"回測 "+d.anchors.at(-1).date,
+    d.relevanceI!=null?"排名關聯 "+bars[d.relevanceI].date:"",state].filter(Boolean).join("｜");
+}
+
+
 function initTrendLayerControls(){
   const el=$("trendLayerControls");if(el.childElementCount)return;
   const control=(label,checked,onchange,color)=>{const wrap=document.createElement("label"),box=document.createElement("input");box.type="checkbox";box.checked=checked;box.onchange=()=>onchange(box.checked);const t=document.createElement("span");t.textContent=label;if(color)t.style.color=color;wrap.append(box,t);el.append(wrap);};
   for(const n of [5,20,60,10,120,240])control("MA"+n,trendVisibleMAs.has(n),on=>{if(on)trendVisibleMAs.add(n);else trendVisibleMAs.delete(n);renderTrend(true);},TREND_MA_COLORS[n]);
+  control("近期兩點輔助線",trendShowPair,on=>{trendShowPair=on;renderTrend(true);});
   control("主要型態",trendShowPattern,on=>{trendShowPattern=on;renderTrend(true);});
   control("趨勢支撐／壓力",trendShowStructure,on=>{trendShowStructure=on;renderTrend(true);});
 }
@@ -2812,7 +2866,17 @@ function updateTrendPatternSummary(result,bars){
 function renderTrend(preserveView=false){
   if(!historyPayload)return;
   const code=$("trendTicker").value,info=historyPayload.tickers?.[code];
-  if(!info?.bars?.length){$("trendStatus").textContent=code+" 尚無歷史資料，請稍後重新整理。";return;}
+  const empty=!info?.bars?.length;
+  $("trendReadout").style.display=empty?"none":"";
+  $("trendChart").hidden=empty;
+  if(empty){
+    $("trendPatternSummary").replaceChildren();
+    currentTrendBars=[];
+    trendCurrentCode=null;
+    trendSelectedDate=null;
+    $("trendStatus").textContent=code+" 尚無歷史資料，請稍後重新整理。";
+    return;
+  }
   const chart=$("trendChart"),same=trendCurrentCode===code;
   const oldRange=preserveView&&same?trendViewRange():null;
   currentTrendBars=info.bars;trendCurrentCode=code;
@@ -2832,7 +2896,12 @@ function renderTrend(preserveView=false){
     ...maNs.map(n=>({type:"scatter",mode:"lines",name:"MA"+n,x,y:trendMAAll[n],line:{color:TREND_MA_COLORS[n],width:1.45},visible:trendVisibleMAs.has(n),connectgaps:false,yaxis:"y",hoverinfo:"none"}))
   ];
   const auto=trendShowStructure?autoTrendLines(bars):null;
-  const axis=trendPlotAxis(x,auto?.shapes||[]);
+  const guide=trendShowPair?trendPairGuide(bars):{shapes:[]};
+  if(guide.note){
+    const note=document.createElement("span");note.className="pattern-dates";note.textContent=guide.note;
+    $("trendPatternSummary").append(note);
+  }
+  const axis=trendPlotAxis(x,[...(auto?.shapes||[]),...guide.shapes]);
   const layout={margin:{l:9,r:isMobile?72:82,t:12,b:29},paper_bgcolor:"#fff",plot_bgcolor:"#fff",hovermode:"x",dragmode:"pan",showlegend:false,
     xaxis:{type:"date",domain:[0,1],rangeslider:{visible:false},showgrid:true,gridcolor:"#eef0f3",rangebreaks:axis.rangebreaks,range:initialRange||undefined,tickformat:"%-m/%-d",hoverformat:"%Y/%-m/%-d",tickangle:0,tickfont:{size:10},ticklabeloverflow:"hide past domain",showspikes:true,spikemode:"across",spikesnap:"cursor",spikecolor:"#94a3b8",spikethickness:1},
     yaxis:{domain:[.25,1],side:"right",showgrid:true,gridcolor:"#eef0f3",fixedrange:true,ticks:"",tickfont:{size:11},ticklabelposition:"outside"},
@@ -4467,6 +4536,10 @@ function pAppendDates(el,result,bars){
     if(d.failedI!=null)parts.push("已失效 "+bars[d.failedI].date);
   }
   if(d?.isEvent&&d.trigger?.confirmedI!=null)parts.push("事件日 "+bars[d.trigger.confirmedI].date);
+  if(d){
+    parts.push("型態分數非勝率");
+    if(d.family==="quasimodo")parts.push(patternTiming(d,bars));
+  }
   parts.push("判定截至 "+bars.at(-1).date);
   const note=document.createElement("span");note.className="pattern-dates";
   for(const part of parts){
@@ -4489,7 +4562,8 @@ function pAppendDates(el,result,bars){
       const status=r.failedI===null?"尚未觸及失效條件":"已失效 "+bars[r.failedI].date;
       row.textContent=r.name+"｜首次確認 "+bars[r.trigger.confirmedI].date+
         "｜確認價 "+trendPrice(r.trigger.price)+"｜失效價 "+trendPrice(r.invalidation.price)+
-        "（"+bars[r.lastSeenI].date+"）｜"+status+
+        "｜最後觀測 "+bars[r.lastSeenI].date+"｜"+status+
+        (r.family==="quasimodo"?"｜回測 "+r.anchors.at(-1).date+"｜"+patternLocalNote(r,bars):"")+
         "｜錨點 "+r.anchors.map(a=>a.date).join("、")+
         (r.neckAnchors?"｜頸線錨點 "+r.neckAnchors.map(a=>a.date).join("、"):"")+
         (r.referencePivot?"｜結構參考點 "+r.referencePivot.date:"");
@@ -4566,7 +4640,7 @@ function pOverlay(d,bars,secondary=false){
     const ax=[],ay=[],at=[];
     for(const a of d.anchors){
       if(!Number.isFinite(a.i)) continue;
-      ax.push(bars[a.i]?.date||a.date); ay.push(Number(a.y??a.price)); at.push(a.role||"");
+      ax.push(bars[a.i]?.date||a.date); ay.push(Number(a.y??a.price)); at.push(d.family==="quasimodo"&&a===d.anchors[1]?(d.bias==="bullish"?"低於肩部":"高於肩部"):a.role||"");
     }
     if(ax.length) traces.push({type:"scatter",mode:"markers+text",name:(secondary?"次級":"主要")+"型態錨點",
       x:ax,y:ay,yaxis:"y",marker:{size:secondary?7:9,symbol:"circle-open",line:{width:1.7}},
@@ -4663,7 +4737,7 @@ function renderPattern(){
     const ptn=result.primary,sec=result.secondary;
     $("patternStatus").innerHTML='<span class="pattern-badge '+ptn.state+'">'+pHeadline(ptn)+'</span>'+
       (sec?'<span class="pattern-badge '+sec.state+'">次級：'+sec.name+'｜'+pStateText(sec.state)+' '+sec.score+'</span>':"")+
-      '<span class="pattern-evidence">'+ptn.scale+'｜'+ptn.evidence.slice(0,3).join("；")+'</span>';
+      '<span class="pattern-evidence">'+ptn.scale+'｜'+ptn.evidence.slice(ptn.family==="quasimodo"?1:0,3).join("；")+'</span>';
   }
   pAppendDates($("patternStatus"),result,patternBars);
 }
